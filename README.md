@@ -7,8 +7,8 @@ the environment's state lives in S3 with DynamoDB locking, and CI validates
 every configuration and plans the dev environment on pull requests without
 holding a single long-lived AWS key.
 
-It exists to run [this Node service](https://github.com/underratedgitter/CI-CD-Pipeline-Automation-with-Docker-Cloud-Deployment),
-which otherwise deploys to a PaaS that hides all of the below.
+It exists to run a small containerised Node service, which otherwise deploys
+to a PaaS that hides all of the below.
 
 ---
 
