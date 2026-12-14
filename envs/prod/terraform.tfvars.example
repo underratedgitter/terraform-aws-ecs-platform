@@ -1,0 +1,17 @@
+# Copy to terraform.tfvars and adjust. terraform.tfvars is gitignored.
+
+project     = "ecs-platform"
+environment = "prod"
+region      = "ap-south-1"
+
+# Production serves HTTPS only. Either let Terraform request the certificate and
+# DNS records from a Route 53 zone you own...
+domain_name     = "app.example.com"
+route53_zone_id = "Z0123456789ABCDEFGHIJ"
+# ...or bring a certificate and manage DNS yourself:
+# certificate_arn = "arn:aws:acm:ap-south-1:123456789012:certificate/..."
+
+instance_type  = "t3.small"
+container_port = 3000
+desired_count  = 2
+image_tag      = "latest"

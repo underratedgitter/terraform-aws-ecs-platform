@@ -126,6 +126,7 @@ resource "aws_lb" "this" {
   security_groups    = [aws_security_group.alb.id]
 
   drop_invalid_header_fields = true
+  enable_deletion_protection = var.deletion_protection
   idle_timeout               = 60
 
   tags = var.tags

@@ -52,6 +52,12 @@ variable "ssl_policy" {
   default     = "ELBSecurityPolicy-TLS13-1-2-2021-06"
 }
 
+variable "deletion_protection" {
+  description = "Protect the load balancer from deletion. `terraform destroy` fails until it is switched off, which is what production wants."
+  type        = bool
+  default     = false
+}
+
 variable "container_port" {
   description = "Port the application listens on inside the container."
   type        = number
