@@ -42,12 +42,15 @@ jobs:
             echo "::endgroup::"
           done
 
+      - name: Test the deploy scripts
+        run: .github/scripts/test-render-task-definition.sh
+
       # `terraform test` against a mocked AWS provider: no credentials, nothing
-      # is created. Reuses the init from the step above.
+      # is created. Reuses the init from the validate step.
       - name: Test modules and environments
         run: |
           set -euo pipefail
-          for dir in modules/*/ envs/*/; do
+          for dir in bootstrap modules/*/ envs/*/; do
             if [ -d "$dir/tests" ]; then
               echo "::group::$dir"
               terraform -chdir="$dir" test -no-color

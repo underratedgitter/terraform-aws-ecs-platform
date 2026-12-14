@@ -1,0 +1,69 @@
+name: Deploy image to ECS
+description: Push a saved image to the environment's ECR repository, register a new task definition revision and wait for the service to settle.
+
+inputs:
+  role-arn:
+    description: Deploy role for this environment (output deploy_role_arns of bootstrap).
+    required: true
+  region:
+    description: AWS region.
+    required: true
+  name:
+    description: Resource name, <project>-<environment>. The ECR repository, cluster, service and task family all use it.
+    required: true
+  image-archive:
+    description: Path to the `docker save` archive made by the build job.
+    required: true
+  local-image:
+    description: Name:tag the archive was built as.
+    required: true
+  tag:
+    description: Tag to push, normally the commit SHA.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: aws-actions/configure-aws-credentials@v6
+      with:
+        role-to-assume: ${{ inputs.role-arn }}
+        aws-region: ${{ inputs.region }}
+        role-session-name: gha-deploy-${{ github.run_id }}
+
+    - id: ecr
+      uses: aws-actions/amazon-ecr-login@v2
+
+    - name: Push image
+      id: push
+      shell: bash
+      env:
+        REGISTRY: ${{ steps.ecr.outputs.registry }}
+        NAME: ${{ inputs.name }}
+        ARCHIVE: ${{ inputs.image-archive }}
+        LOCAL_IMAGE: ${{ inputs.local-image }}
+        TAG: ${{ inputs.tag }}
+      run: |
+        set -euo pipefail
+        docker load --input "$ARCHIVE"
+        image="${REGISTRY}/${NAME}:${TAG}"
+        docker tag "$LOCAL_IMAGE" "$image"
+        docker push "$image"
+        echo "image=${image}" >> "$GITHUB_OUTPUT"
+
+    - name: Register task definition and update service
+      shell: bash
+      env:
+        NAME: ${{ inputs.name }}
+        IMAGE: ${{ steps.push.outputs.image }}
+      run: |
+        set -euo pipefail
+        aws ecs describe-task-definition --task-definition "$NAME" --include TAGS > describe.json
+        .github/scripts/render-task-definition.sh describe.json "$IMAGE" > register.json
+        arn="$(aws ecs register-task-definition --cli-input-json file://register.json \
+          --query 'taskDefinition.taskDefinitionArn' --output text)"
+        echo "Registered ${arn}"
+        aws ecs update-service --cluster "$NAME" --service "$NAME" --task-definition "$arn" > /dev/null
+        # Returns non-zero if the service does not settle (the circuit breaker
+        # rolls a failing deployment back), which fails this job.
+        aws ecs wait services-stable --cluster "$NAME" --services "$NAME"
+        echo "### Deployed \`${IMAGE}\` to \`${NAME}\`" >> "$GITHUB_STEP_SUMMARY"

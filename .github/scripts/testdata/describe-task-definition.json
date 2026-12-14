@@ -1,0 +1,26 @@
+{
+  "taskDefinition": {
+    "taskDefinitionArn": "arn:aws:ecs:ap-south-1:123456789012:task-definition/ecs-platform-dev:7",
+    "family": "ecs-platform-dev",
+    "revision": 7,
+    "status": "ACTIVE",
+    "networkMode": "bridge",
+    "taskRoleArn": "arn:aws:iam::123456789012:role/ecs-platform-dev-task",
+    "executionRoleArn": "arn:aws:iam::123456789012:role/ecs-platform-dev-execution",
+    "containerDefinitions": [
+      {
+        "name": "ecs-platform-dev",
+        "image": "123456789012.dkr.ecr.ap-south-1.amazonaws.com/ecs-platform-dev:latest",
+        "memory": 256,
+        "secrets": [{"name": "DB_PASSWORD", "valueFrom": "arn:aws:secretsmanager:ap-south-1:123456789012:secret:db-AbCdEf:password::"}]
+      }
+    ],
+    "volumes": [],
+    "placementConstraints": [],
+    "requiresAttributes": [{"name": "com.amazonaws.ecs.capability.ecr-auth"}],
+    "compatibilities": ["EC2"],
+    "registeredAt": "2026-12-01T10:00:00+00:00",
+    "registeredBy": "arn:aws:iam::123456789012:user/terraform"
+  },
+  "tags": [{"key": "Environment", "value": "dev"}]
+}
