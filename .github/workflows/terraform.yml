@@ -42,6 +42,19 @@ jobs:
             echo "::endgroup::"
           done
 
+      # `terraform test` against a mocked AWS provider: no credentials, nothing
+      # is created. Reuses the init from the step above.
+      - name: Test modules
+        run: |
+          set -euo pipefail
+          for dir in modules/*/; do
+            if [ -d "$dir/tests" ]; then
+              echo "::group::$dir"
+              terraform -chdir="$dir" test -no-color
+              echo "::endgroup::"
+            fi
+          done
+
       - uses: terraform-linters/setup-tflint@v6
         with:
           tflint_version: v0.53.0

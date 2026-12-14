@@ -28,6 +28,24 @@ variable "enable_nat_gateway" {
   default     = false
 }
 
+variable "domain_name" {
+  description = "Hostname to serve the service on over HTTPS. With route53_zone_id this creates the ACM certificate, its DNS validation and the alias record."
+  type        = string
+  default     = null
+}
+
+variable "route53_zone_id" {
+  description = "Route 53 hosted zone containing domain_name. Leave null to manage DNS yourself and pass certificate_arn."
+  type        = string
+  default     = null
+}
+
+variable "certificate_arn" {
+  description = "Existing ACM certificate for the HTTPS listener. Setting it, or domain_name, turns HTTPS on and redirects port 80 to 443."
+  type        = string
+  default     = null
+}
+
 variable "instance_type" {
   description = "Container host instance type."
   type        = string
