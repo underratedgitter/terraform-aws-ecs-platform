@@ -58,6 +58,28 @@ mock_provider "aws" {
   mock_resource "aws_autoscaling_group" {
     defaults = { arn = "arn:aws:autoscaling:ap-south-1:123456789012:autoScalingGroup:00000000-0000-0000-0000-000000000000:autoScalingGroupName/test" }
   }
+  mock_resource "aws_db_instance" {
+    defaults = {
+      address = "app.abc123.ap-south-1.rds.amazonaws.com"
+      port    = 5432
+      master_user_secret = [{
+        secret_arn    = "arn:aws:secretsmanager:ap-south-1:123456789012:secret:rds!db-00000000-0000-0000-0000-000000000000-AbCdEf"
+        kms_key_id    = "alias/aws/secretsmanager"
+        secret_status = "active"
+      }]
+    }
+  }
+  mock_resource "aws_elasticache_replication_group" {
+    defaults = {
+      primary_endpoint_address = "master.app.abc123.aps1.cache.amazonaws.com"
+      port                     = 6379
+    }
+  }
+  mock_resource "aws_secretsmanager_secret" {
+    defaults = {
+      arn = "arn:aws:secretsmanager:ap-south-1:123456789012:secret:ecs-platform-prod/redis-auth-AbCdEf"
+    }
+  }
   mock_resource "aws_acm_certificate" {
     defaults = { arn = "arn:aws:acm:ap-south-1:123456789012:certificate/00000000-2222-3333-4444-555555555555" }
   }
@@ -103,4 +125,47 @@ run "at_least_two_tasks" {
   }
 
   expect_failures = [var.desired_count]
+}
+
+run "no_data_stores_unless_asked" {
+  command = apply
+
+  assert {
+    condition     = length(module.postgres) == 0 && length(module.redis) == 0
+    error_message = "databases cost money and must be opt-in"
+  }
+  assert {
+    condition     = length(local.data_store_secrets) == 0 && length(local.data_store_environment) == 0
+    error_message = "nothing is injected without a data store"
+  }
+}
+
+run "data_stores_reach_the_service_as_environment_and_secrets" {
+  command = apply
+
+  variables {
+    enable_postgres = true
+    enable_redis    = true
+  }
+
+  assert {
+    condition = (
+      local.data_store_environment.DB_HOST == "app.abc123.ap-south-1.rds.amazonaws.com" &&
+      local.data_store_environment.REDIS_HOST == "master.app.abc123.aps1.cache.amazonaws.com" &&
+      local.data_store_environment.DB_PORT == "5432"
+    )
+    error_message = "endpoints are plain environment variables"
+  }
+  assert {
+    condition = (
+      toset(keys(local.data_store_secrets)) == toset(["DB_PASSWORD", "DB_USER", "REDIS_AUTH_TOKEN"]) &&
+      endswith(local.data_store_secrets.DB_PASSWORD, ":password::") &&
+      endswith(local.data_store_secrets.REDIS_AUTH_TOKEN, ":auth_token::")
+    )
+    error_message = "credentials must be injected by Secrets Manager reference, never as plain values"
+  }
+  assert {
+    condition     = !contains(keys(local.data_store_environment), "DB_PASSWORD")
+    error_message = "no password in plain environment"
+  }
 }

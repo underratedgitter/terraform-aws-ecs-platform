@@ -34,6 +34,55 @@ module "cluster" {
   container_insights = true
 }
 
+module "postgres" {
+  count  = var.enable_postgres ? 1 : 0
+  source = "../../modules/rds-postgres"
+
+  name                       = local.name
+  vpc_id                     = module.network.vpc_id
+  subnet_ids                 = module.network.private_subnet_ids
+  allowed_security_group_ids = [module.cluster.instance_security_group_id]
+
+  multi_az              = true
+  deletion_protection   = true
+  backup_retention_days = 14
+}
+
+module "redis" {
+  count  = var.enable_redis ? 1 : 0
+  source = "../../modules/elasticache-redis"
+
+  name                       = local.name
+  vpc_id                     = module.network.vpc_id
+  subnet_ids                 = module.network.private_subnet_ids
+  allowed_security_group_ids = [module.cluster.instance_security_group_id]
+  num_cache_clusters         = 2
+}
+
+locals {
+  data_store_environment = merge(
+    var.enable_postgres ? {
+      DB_HOST = module.postgres[0].address
+      DB_PORT = tostring(module.postgres[0].port)
+      DB_NAME = module.postgres[0].db_name
+    } : {},
+    var.enable_redis ? {
+      REDIS_HOST = module.redis[0].address
+      REDIS_PORT = tostring(module.redis[0].port)
+    } : {},
+  )
+
+  data_store_secrets = merge(
+    var.enable_postgres ? {
+      DB_USER     = "${module.postgres[0].secret_arn}:username::"
+      DB_PASSWORD = "${module.postgres[0].secret_arn}:password::"
+    } : {},
+    var.enable_redis ? {
+      REDIS_AUTH_TOKEN = "${module.redis[0].secret_arn}:auth_token::"
+    } : {},
+  )
+}
+
 module "service" {
   source = "../../modules/service"
 
@@ -60,8 +109,9 @@ module "service" {
   task_cpu    = 256
   task_memory = 512
 
-  environment = {
+  environment = merge(local.data_store_environment, {
     NODE_ENV = "production"
     PORT     = tostring(var.container_port)
-  }
+  })
+  secrets = local.data_store_secrets
 }
