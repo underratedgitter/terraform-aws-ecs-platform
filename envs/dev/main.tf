@@ -105,4 +105,6 @@ module "service" {
     PORT     = tostring(var.container_port)
   })
   secrets = local.data_store_secrets
+
+  alarm_email = var.alarm_email
 }

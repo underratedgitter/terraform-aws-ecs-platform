@@ -32,3 +32,8 @@ output "vpc_id" {
   description = "VPC ID."
   value       = module.network.vpc_id
 }
+
+output "alarm_topic_arn" {
+  description = "SNS topic all alarms notify."
+  value       = module.service.alarm_topic_arn
+}

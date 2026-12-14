@@ -37,3 +37,8 @@ output "log_group_name" {
   description = "CloudWatch log group carrying container output."
   value       = aws_cloudwatch_log_group.this.name
 }
+
+output "alarm_topic_arn" {
+  description = "SNS topic every alarm notifies, or null when alarms are off. Subscribe chat or paging endpoints to it."
+  value       = var.enable_alarms ? aws_sns_topic.alarms[0].arn : null
+}

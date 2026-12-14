@@ -25,6 +25,9 @@ mock_provider "aws" {
       arn_suffix = "targetgroup/test/0123456789abcdef"
     }
   }
+  mock_resource "aws_sns_topic" {
+    defaults = { arn = "arn:aws:sns:ap-south-1:123456789012:test-alarms" }
+  }
   mock_resource "aws_iam_role" {
     defaults = { arn = "arn:aws:iam::123456789012:role/test" }
   }
@@ -257,4 +260,110 @@ run "secret_must_be_an_arn" {
   }
 
   expect_failures = [var.secrets]
+}
+
+run "fixed_task_count_by_default" {
+  command = apply
+
+  assert {
+    condition     = length(aws_appautoscaling_target.service) == 0 && length(aws_appautoscaling_policy.cpu) == 0
+    error_message = "autoscaling is opt-in"
+  }
+}
+
+run "cpu_autoscaling" {
+  command = apply
+
+  variables {
+    autoscaling = { min_capacity = 2, max_capacity = 6 }
+  }
+
+  assert {
+    condition = (
+      aws_appautoscaling_target.service[0].min_capacity == 2 &&
+      aws_appautoscaling_target.service[0].max_capacity == 6 &&
+      aws_appautoscaling_target.service[0].scalable_dimension == "ecs:service:DesiredCount"
+    )
+    error_message = "the target must carry the requested bounds on the service's desired count"
+  }
+  assert {
+    condition     = aws_appautoscaling_policy.cpu[0].target_tracking_scaling_policy_configuration[0].target_value == 60
+    error_message = "CPU target defaults to 60%"
+  }
+  assert {
+    condition     = length(aws_appautoscaling_policy.requests) == 0
+    error_message = "no request-based policy unless asked for"
+  }
+}
+
+run "request_count_scaling_is_additive" {
+  command = apply
+
+  variables {
+    autoscaling = { min_capacity = 1, max_capacity = 4, cpu_target = 50, requests_per_target = 300 }
+  }
+
+  assert {
+    condition     = aws_appautoscaling_policy.cpu[0].target_tracking_scaling_policy_configuration[0].target_value == 50
+    error_message = "cpu_target is honoured"
+  }
+  assert {
+    condition     = aws_appautoscaling_policy.requests[0].target_tracking_scaling_policy_configuration[0].target_value == 300
+    error_message = "requests_per_target is honoured"
+  }
+}
+
+run "autoscaling_bounds_are_checked" {
+  command = plan
+
+  variables {
+    autoscaling = { min_capacity = 4, max_capacity = 2 }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
+run "alarms_notify_the_topic" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      length(aws_cloudwatch_metric_alarm.unhealthy_hosts[0].alarm_actions) == 1,
+      length(aws_cloudwatch_metric_alarm.error_rate[0].alarm_actions) == 1,
+      length(aws_cloudwatch_metric_alarm.cpu_high[0].alarm_actions) == 1,
+      length(aws_cloudwatch_metric_alarm.memory_high[0].alarm_actions) == 1,
+    ])
+    error_message = "every alarm must notify the SNS topic"
+  }
+  assert {
+    condition     = length(aws_sns_topic_subscription.email) == 0 && output.alarm_topic_arn != null
+    error_message = "no subscription without an address, but the topic exists for others to subscribe"
+  }
+}
+
+run "email_subscription" {
+  command = apply
+
+  variables {
+    alarm_email = "ops@example.com"
+  }
+
+  assert {
+    condition     = aws_sns_topic_subscription.email[0].protocol == "email" && aws_sns_topic_subscription.email[0].endpoint == "ops@example.com"
+    error_message = "the address must be subscribed over email"
+  }
+}
+
+run "alarms_off_means_no_topic" {
+  command = apply
+
+  variables {
+    enable_alarms = false
+    alarm_email   = "ops@example.com"
+  }
+
+  assert {
+    condition     = length(aws_sns_topic.alarms) == 0 && length(aws_sns_topic_subscription.email) == 0 && output.alarm_topic_arn == null
+    error_message = "turning alarms off removes the topic and any subscription"
+  }
 }
