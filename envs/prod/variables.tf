@@ -1,0 +1,81 @@
+variable "project" {
+  description = "Project name. Prefixes every resource name."
+  type        = string
+  default     = "ecs-platform"
+}
+
+variable "environment" {
+  description = "Environment name. Part of every resource name, so prod and dev can share an account without colliding."
+  type        = string
+  default     = "prod"
+}
+
+variable "region" {
+  description = "AWS region."
+  type        = string
+  default     = "ap-south-1"
+}
+
+variable "vpc_cidr" {
+  description = "CIDR for the VPC. Different from envs/dev (10.20.0.0/16) so the two can be peered later."
+  type        = string
+  default     = "10.30.0.0/16"
+}
+
+variable "instance_type" {
+  description = "Container host instance type. Larger than dev's t3.micro: two hosts must each fit the whole workload when one is lost."
+  type        = string
+  default     = "t3.small"
+}
+
+variable "container_port" {
+  description = "Port the application listens on."
+  type        = number
+  default     = 3000
+}
+
+variable "image_tag" {
+  description = "Image tag to deploy on the next apply. CI deploys by registering a new task revision, so this is the bootstrap value only."
+  type        = string
+  default     = "latest"
+}
+
+variable "desired_count" {
+  description = "Number of tasks. Two so a lost host or a rolling deploy never takes the service to zero."
+  type        = number
+  default     = 2
+
+  validation {
+    condition     = var.desired_count >= 2
+    error_message = "Production runs at least two tasks."
+  }
+}
+
+variable "health_check_path" {
+  description = "Load balancer health check path."
+  type        = string
+  default     = "/health"
+}
+
+variable "domain_name" {
+  description = "Hostname to serve the service on over HTTPS. Production is HTTPS-only: set this, certificate_arn, or both."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.domain_name != null || var.certificate_arn != null
+    error_message = "Production must serve HTTPS: set domain_name (with route53_zone_id) or certificate_arn."
+  }
+}
+
+variable "route53_zone_id" {
+  description = "Route 53 hosted zone containing domain_name. Leave null to manage DNS yourself and pass certificate_arn."
+  type        = string
+  default     = null
+}
+
+variable "certificate_arn" {
+  description = "Existing ACM certificate for the HTTPS listener."
+  type        = string
+  default     = null
+}

@@ -35,7 +35,7 @@ jobs:
       - name: Validate every configuration
         run: |
           set -euo pipefail
-          for dir in bootstrap envs/dev modules/*/; do
+          for dir in bootstrap envs/dev envs/prod modules/*/; do
             echo "::group::$dir"
             terraform -chdir="$dir" init -backend=false -input=false -no-color
             terraform -chdir="$dir" validate -no-color
@@ -44,10 +44,10 @@ jobs:
 
       # `terraform test` against a mocked AWS provider: no credentials, nothing
       # is created. Reuses the init from the step above.
-      - name: Test modules
+      - name: Test modules and environments
         run: |
           set -euo pipefail
-          for dir in modules/*/; do
+          for dir in modules/*/ envs/*/; do
             if [ -d "$dir/tests" ]; then
               echo "::group::$dir"
               terraform -chdir="$dir" test -no-color

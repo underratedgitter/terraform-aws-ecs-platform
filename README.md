@@ -191,6 +191,30 @@ The state bucket and lock table survive on purpose. Remove `prevent_destroy` in
 
 ---
 
+## Production
+
+`envs/prod` is `envs/dev` with the settings a real service needs. It has its own
+state key (`envs/prod/terraform.tfstate`) in the same bucket, a different VPC
+range (`10.30.0.0/16`) and the name suffix `-prod`, so both can live in one account.
+
+| | dev | prod |
+|---|---|---|
+| NAT gateway, hosts in private subnets (no public IP) | off | **on** |
+| Container hosts / tasks | 1 / 1 | **2 / 2** (ASG 2–4) |
+| Instance type | `t3.micro` | `t3.small` |
+| HTTPS | optional | **required** (the plan fails without `domain_name` or `certificate_arn`) |
+| Load balancer deletion protection | off | **on** |
+| VPC flow logs, Container Insights | off | **on** |
+| Log retention | 14 days | 90 days |
+
+Set it up the same way as dev, from `envs/prod` with its own `backend.hcl` and
+`terraform.tfvars` (see `terraform.tfvars.example`). To tear it down, first set
+`deletion_protection = false` in `envs/prod/main.tf` and apply, then destroy.
+There is still one NAT gateway, not one per AZ: an AZ outage cuts outbound
+traffic, not inbound service. The plan-on-PR job covers dev only.
+
+---
+
 ## HTTPS
 
 Optional, off by default. Set one of these in `envs/dev/terraform.tfvars`:
@@ -222,8 +246,9 @@ modules/
                       lifecycle policy, log group, both IAM roles, task
                       definition, service, and two CloudWatch alarms.
 envs/dev/             Wires the three modules together and sets the container's
-                      NODE_ENV and PORT. One file to copy for a second
-                      environment.
+                      NODE_ENV and PORT. Cheap: no NAT, one host, plain HTTP
+                      unless you give it a domain.
+envs/prod/            The same modules with production settings: see below.
 ```
 
 ---

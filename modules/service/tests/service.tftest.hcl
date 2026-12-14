@@ -178,3 +178,25 @@ run "domain_with_own_certificate_and_no_zone_creates_no_dns" {
     error_message = "url must be the domain over HTTPS"
   }
 }
+
+run "load_balancer_is_not_deletion_protected_by_default" {
+  command = apply
+
+  assert {
+    condition     = aws_lb.this.enable_deletion_protection == false
+    error_message = "dev-style stacks must be destroyable"
+  }
+}
+
+run "deletion_protection_can_be_switched_on" {
+  command = apply
+
+  variables {
+    deletion_protection = true
+  }
+
+  assert {
+    condition     = aws_lb.this.enable_deletion_protection == true
+    error_message = "production sets deletion_protection and the load balancer must honour it"
+  }
+}
