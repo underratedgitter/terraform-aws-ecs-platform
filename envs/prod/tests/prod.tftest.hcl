@@ -31,6 +31,9 @@ mock_provider "aws" {
       arn_suffix = "targetgroup/test/0123456789abcdef"
     }
   }
+  mock_resource "aws_sns_topic" {
+    defaults = { arn = "arn:aws:sns:ap-south-1:123456789012:test-alarms" }
+  }
   mock_resource "aws_iam_role" {
     defaults = { arn = "arn:aws:iam::123456789012:role/test" }
   }
@@ -103,6 +106,15 @@ run "production_defaults" {
   assert {
     condition     = module.cluster.cluster_name == "ecs-platform-prod"
     error_message = "resources must carry the prod name"
+  }
+}
+
+run "alarms_notify_a_topic" {
+  command = apply
+
+  assert {
+    condition     = module.service.alarm_topic_arn != null
+    error_message = "prod must have somewhere for alarms to go"
   }
 }
 

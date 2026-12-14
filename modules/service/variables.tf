@@ -126,8 +126,41 @@ variable "secrets" {
   }
 }
 
+variable "autoscaling" {
+  description = <<-EOT
+    Scale the number of tasks with load. null (the default) keeps `desired_count`
+    fixed. `cpu_target` is the average CPU % to hold; `requests_per_target`, if
+    set, also scales on requests per task per minute and the larger demand wins.
+    Tasks need host capacity: the cluster's capacity provider adds hosts up to its
+    ASG `max_size`, and past that tasks stay pending.
+  EOT
+  type = object({
+    min_capacity        = number
+    max_capacity        = number
+    cpu_target          = optional(number, 60)
+    requests_per_target = optional(number)
+  })
+  default = null
+
+  validation {
+    condition     = var.autoscaling == null || (var.autoscaling.min_capacity >= 1 && var.autoscaling.max_capacity >= var.autoscaling.min_capacity)
+    error_message = "autoscaling needs 1 <= min_capacity <= max_capacity."
+  }
+
+  validation {
+    condition     = var.autoscaling == null || (var.autoscaling.cpu_target > 0 && var.autoscaling.cpu_target <= 100)
+    error_message = "autoscaling.cpu_target is a percentage: above 0 and at most 100."
+  }
+}
+
+variable "alarm_email" {
+  description = "Email address subscribed to the alarm topic. AWS sends a confirmation link that must be clicked before anything is delivered. null creates the topic with no subscriber, for you to subscribe whatever you use (chat, pager)."
+  type        = string
+  default     = null
+}
+
 variable "enable_alarms" {
-  description = "Create CloudWatch alarms for 5xx rate and unhealthy hosts. The free tier covers ten alarms."
+  description = "Create CloudWatch alarms (5xx rate, unhealthy targets, task CPU and memory) and the SNS topic they notify. The free tier covers ten alarms."
   type        = bool
   default     = true
 }

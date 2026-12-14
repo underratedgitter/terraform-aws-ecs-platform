@@ -87,3 +87,9 @@ variable "enable_redis" {
   type        = bool
   default     = false
 }
+
+variable "alarm_email" {
+  description = "Email address for alarm notifications. AWS emails a confirmation link first. null still creates the SNS topic (output alarm_topic_arn) for you to subscribe."
+  type        = string
+  default     = null
+}

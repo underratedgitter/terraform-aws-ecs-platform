@@ -120,7 +120,7 @@ on-demand, as a sanity check rather than a quote.
 | EBS gp3 30 GiB | 30 GiB | ~$2.40/month |
 | ECR | 500 MB | $0.10/GB/month |
 | S3 state + DynamoDB locks | 5 GB S3 / 25 GB DynamoDB | pennies |
-| CloudWatch Logs + 2 alarms | 5 GB ingest, 10 alarms | $0.50/GB |
+| CloudWatch Logs + 4 alarms | 5 GB ingest, 10 alarms | $0.50/GB |
 | **NAT gateway** *(off by default)* | **not included** | **~$32/month + $0.045/GB** |
 
 `terraform destroy` in `envs/dev` removes everything except the state bucket,
@@ -206,12 +206,40 @@ range (`10.30.0.0/16`) and the name suffix `-prod`, so both can live in one acco
 | Load balancer deletion protection | off | **on** |
 | VPC flow logs, Container Insights | off | **on** |
 | Log retention | 14 days | 90 days |
+| Task autoscaling | off | **on** (2 to 6) |
 
 Set it up the same way as dev, from `envs/prod` with its own `backend.hcl` and
 `terraform.tfvars` (see `terraform.tfvars.example`). To tear it down, first set
 `deletion_protection = false` in `envs/prod/main.tf` and apply, then destroy.
 There is still one NAT gateway, not one per AZ: an AZ outage cuts outbound
 traffic, not inbound service. The plan-on-PR job covers dev only.
+
+---
+
+## Alarms and autoscaling
+
+Four alarms notify one SNS topic (`alarm_topic_arn`), on the way into alarm and
+back to OK:
+
+| Alarm | Fires when |
+|---|---|
+| `…-unhealthy-targets` | a target fails its health check for 2 minutes |
+| `…-5xx-rate` | more than 5% of requests are 5xx over 5 minutes |
+| `…-cpu-high` | average task CPU above 85% for 15 minutes |
+| `…-memory-high` | average task memory above 85% of its limit for 15 minutes |
+
+Set `alarm_email` to subscribe an address (AWS sends a confirmation link; nothing
+arrives until it is clicked). Without it the topic still exists for you to
+subscribe chat or paging endpoints. The topic is not KMS-encrypted on purpose:
+CloudWatch cannot publish to a topic encrypted with the AWS-managed SNS key.
+
+**Autoscaling** is off in dev and on in prod (`min` = `desired_count`, `max` =
+`max_task_count`, default 6). It is target tracking on average CPU (60%); a
+`requests_per_target` setting in the service module adds ALB requests per task.
+Scale-out cooldown is 1 minute, scale-in 5. Hosts follow tasks through the
+capacity provider, **but only up to the ASG's `max_size`** (4 in prod, roughly 3
+tasks of 512 MiB per `t3.small`); past that, tasks sit pending and `cpu-high`
+is what tells you.
 
 ---
 
@@ -282,7 +310,8 @@ modules/
                       instance role. AMI resolved from SSM, not hardcoded.
   service/            ALB, target group, listener, ECR repository with a
                       lifecycle policy, log group, both IAM roles, task
-                      definition, service, and two CloudWatch alarms.
+                      definition, service, four CloudWatch alarms, the SNS topic
+                      they notify, and optional task autoscaling.
   rds-postgres/       Optional. RDS PostgreSQL in the private subnets, encrypted,
                       reachable only from the container hosts; RDS keeps the
                       master password in Secrets Manager.
@@ -380,9 +409,9 @@ is the thing that makes the rest of it hard to trust:
   org separates dev and prod into accounts and assumes across.
 - **No remote-state consumers.** A second environment would copy `envs/dev`; at
   more than two, this wants a proper layered structure or Terragrunt.
-- **No autoscaling on the service.** The ASG scales hosts through the capacity
-  provider; the ECS service itself sits at a fixed `desired_count`. Application
-  autoscaling on ALB request count per target is the obvious next thing.
+- **No scheduled or step scaling.** Autoscaling is target tracking on CPU and
+  optionally request count. No schedules, no scale-to-zero, and no alarm that
+  tasks are stuck pending for lack of host capacity.
 - **No infrastructure pipeline.** CI validates and plans; it never applies. The
   deploy workflow only swaps the image (see
   [Deploying the application](#deploying-the-application)). It has not been run
