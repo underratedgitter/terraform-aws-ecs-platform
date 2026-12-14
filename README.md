@@ -336,6 +336,11 @@ modules/
   elasticache-redis/  Optional. Redis replication group with TLS and an AUTH
                       token, reachable only from the container hosts; the
                       token is stored in Secrets Manager.
+examples/
+  minimal/            Network, cluster and service with defaults: plain HTTP,
+                      no NAT, no database. Start here to copy a working shape.
+  complete/           HTTPS on your domain, NAT, Postgres, Redis, autoscaling
+                      and alarm email. Roughly envs/prod; check Cost first.
 envs/dev/             Wires the three modules together and sets the container's
                       NODE_ENV and PORT. Cheap: no NAT, one host, plain HTTP
                       unless you give it a domain.
@@ -351,11 +356,11 @@ request that targets it.
 
 - **fmt, validate, lint** — `terraform fmt -check -recursive` and
   `terraform validate` with `-backend=false`, so validation needs no AWS
-  credentials at all. Runs against `bootstrap`, `envs/dev` and each module
-  separately, because a module that is only ever validated through its caller
+  credentials at all. Runs against `bootstrap`, `envs/dev`, `envs/prod`, each
+  module and each example separately, because a module that is only ever validated through its caller
   stops being independently valid without anyone noticing. `terraform test`
-  runs each module's `tests/` against a mocked AWS provider (no credentials, no
-  resources). `tflint` runs recursively over the same tree.
+  runs the `tests/` of `bootstrap`, every module and every environment against a
+  mocked AWS provider (no credentials, no resources). `tflint` runs recursively over the same tree.
 - **Trivy config scan** — HIGH and CRITICAL misconfiguration check on the HCL,
   with `--exit-code 0` so it reports rather than blocks. Results are uploaded as
   SARIF so findings land in the Security tab rather than scrolling past in a log.
