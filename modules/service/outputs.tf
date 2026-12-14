@@ -1,6 +1,6 @@
 output "url" {
-  description = "Public URL of the service."
-  value       = "http://${aws_lb.this.dns_name}"
+  description = "Public URL of the service: the domain over HTTPS when one is set, else the load balancer's own name."
+  value       = local.https_enabled ? "https://${coalesce(var.domain_name, aws_lb.this.dns_name)}" : "http://${aws_lb.this.dns_name}"
 }
 
 output "alb_dns_name" {

@@ -191,6 +191,23 @@ The state bucket and lock table survive on purpose. Remove `prevent_destroy` in
 
 ---
 
+## HTTPS
+
+Optional, off by default. Set one of these in `envs/dev/terraform.tfvars`:
+
+| You have | Set | What you get |
+|---|---|---|
+| A Route 53 hosted zone | `domain_name`, `route53_zone_id` | ACM certificate, its DNS validation, the HTTPS listener and an alias record |
+| A certificate already | `certificate_arn` (and `domain_name` for the `url` output) | The HTTPS listener with that certificate; DNS is yours |
+
+Either way the load balancer opens 443, serves TLS 1.3 with a 1.2 fallback
+(`ELBSecurityPolicy-TLS13-1-2-2021-06`) and port 80 answers with a permanent
+redirect to 443. `domain_name` on its own fails the plan, because ACM cannot
+validate a certificate without somewhere to put the DNS record. The certificate
+must be in the same region as the load balancer.
+
+---
+
 ## Layout
 
 ```
@@ -220,8 +237,9 @@ request that targets it.
   `terraform validate` with `-backend=false`, so validation needs no AWS
   credentials at all. Runs against `bootstrap`, `envs/dev` and each module
   separately, because a module that is only ever validated through its caller
-  stops being independently valid without anyone noticing. `tflint` runs
-  recursively over the same tree.
+  stops being independently valid without anyone noticing. `terraform test`
+  runs each module's `tests/` against a mocked AWS provider (no credentials, no
+  resources). `tflint` runs recursively over the same tree.
 - **Trivy config scan** — HIGH and CRITICAL misconfiguration check on the HCL,
   with `--exit-code 0` so it reports rather than blocks. Results are uploaded as
   SARIF so findings land in the Security tab rather than scrolling past in a log.
@@ -241,9 +259,10 @@ Repository variables it reads: `AWS_ROLE_ARN`, `AWS_REGION`, `TF_STATE_BUCKET`,
 Worth saying, since the gap between what a repository claims and what it contains
 is the thing that makes the rest of it hard to trust:
 
-- **No HTTPS.** The listener is HTTP on port 80. TLS needs a domain and an ACM
-  certificate, and neither should be invented in a public example. `values` for a
-  443 listener are a small addition once a real hostname exists.
+- **No HTTPS until you give it a name.** With no `domain_name` or
+  `certificate_arn` the listener is HTTP on port 80, because TLS needs a real
+  hostname and none should be invented in a public example. See
+  [HTTPS](#https) to turn it on.
 - **No multi-account structure.** One account, one environment directory. A real
   org separates dev and prod into accounts and assumes across.
 - **No remote-state consumers.** A second environment would copy `envs/dev`; at

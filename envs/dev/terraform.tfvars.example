@@ -9,6 +9,13 @@ region      = "ap-south-1"
 # security group. Turn it on for anything that matters.
 enable_nat_gateway = false
 
+# HTTPS (optional). With a Route 53 zone the certificate, its DNS validation and
+# the alias record are all created. Leave all three unset for plain HTTP on the
+# load balancer's own hostname.
+# domain_name     = "app.example.com"
+# route53_zone_id = "Z0123456789ABCDEFGHIJ"
+# certificate_arn = "arn:aws:acm:ap-south-1:123456789012:certificate/..."   # instead of the zone, bring your own
+
 instance_type  = "t3.micro"
 container_port = 3000
 desired_count  = 1

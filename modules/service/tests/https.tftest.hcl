@@ -1,0 +1,180 @@
+# Offline: the AWS provider is mocked, so this needs no credentials and creates nothing.
+mock_provider "aws" {
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "123456789012" }
+  }
+  mock_data "aws_region" {
+    defaults = { name = "ap-south-1", region = "ap-south-1" }
+  }
+  mock_data "aws_iam_policy_document" {
+    defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
+  }
+
+  # The provider validates ARN-typed attributes even for mocked values.
+  mock_resource "aws_lb" {
+    defaults = {
+      arn        = "arn:aws:elasticloadbalancing:ap-south-1:123456789012:loadbalancer/app/test/0123456789abcdef"
+      arn_suffix = "app/test/0123456789abcdef"
+      dns_name   = "test-123.ap-south-1.elb.amazonaws.com"
+      zone_id    = "ZP97RAFLXTNZK"
+    }
+  }
+  mock_resource "aws_lb_target_group" {
+    defaults = {
+      arn        = "arn:aws:elasticloadbalancing:ap-south-1:123456789012:targetgroup/test/0123456789abcdef"
+      arn_suffix = "targetgroup/test/0123456789abcdef"
+    }
+  }
+  mock_resource "aws_iam_role" {
+    defaults = { arn = "arn:aws:iam::123456789012:role/test" }
+  }
+  mock_resource "aws_ecr_repository" {
+    defaults = {
+      arn            = "arn:aws:ecr:ap-south-1:123456789012:repository/test"
+      repository_url = "123456789012.dkr.ecr.ap-south-1.amazonaws.com/test"
+    }
+  }
+  mock_resource "aws_cloudwatch_log_group" {
+    defaults = { arn = "arn:aws:logs:ap-south-1:123456789012:log-group:/ecs/test" }
+  }
+  mock_resource "aws_ecs_task_definition" {
+    defaults = { arn = "arn:aws:ecs:ap-south-1:123456789012:task-definition/test:1" }
+  }
+  mock_resource "aws_acm_certificate" {
+    defaults = { arn = "arn:aws:acm:ap-south-1:123456789012:certificate/00000000-2222-3333-4444-555555555555" }
+  }
+}
+
+variables {
+  name                       = "test"
+  vpc_id                     = "vpc-0123456789abcdef0"
+  public_subnet_ids          = ["subnet-aaaaaaaa", "subnet-bbbbbbbb"]
+  cluster_id                 = "arn:aws:ecs:ap-south-1:123456789012:cluster/test"
+  capacity_provider_name     = "test"
+  instance_security_group_id = "sg-0123456789abcdef0"
+}
+
+run "http_only_by_default" {
+  command = apply
+
+  assert {
+    condition     = length(aws_lb_listener.https) == 0
+    error_message = "no HTTPS listener without a certificate or domain"
+  }
+  assert {
+    condition     = one(aws_lb_listener.http.default_action).type == "forward"
+    error_message = "port 80 must forward to the tasks while HTTPS is off"
+  }
+  assert {
+    condition     = length(aws_vpc_security_group_ingress_rule.alb_https) == 0
+    error_message = "443 must stay closed while HTTPS is off"
+  }
+  assert {
+    condition     = startswith(output.url, "http://")
+    error_message = "url must be http:// without HTTPS"
+  }
+}
+
+run "existing_certificate_turns_https_on" {
+  command = apply
+
+  variables {
+    certificate_arn = "arn:aws:acm:ap-south-1:123456789012:certificate/11111111-2222-3333-4444-555555555555"
+  }
+
+  assert {
+    condition     = one(aws_lb_listener.https).port == 443 && one(aws_lb_listener.https).protocol == "HTTPS"
+    error_message = "expected one HTTPS listener on 443"
+  }
+  assert {
+    condition     = one(aws_lb_listener.https).certificate_arn == var.certificate_arn
+    error_message = "the HTTPS listener must serve the supplied certificate"
+  }
+  assert {
+    condition     = one(aws_lb_listener.https).ssl_policy == "ELBSecurityPolicy-TLS13-1-2-2021-06"
+    error_message = "expected the TLS 1.3 / 1.2 policy"
+  }
+  assert {
+    condition     = one(one(aws_lb_listener.http.default_action).redirect).port == "443" && one(one(aws_lb_listener.http.default_action).redirect).status_code == "HTTP_301"
+    error_message = "port 80 must permanently redirect to 443"
+  }
+  assert {
+    condition     = one(aws_vpc_security_group_ingress_rule.alb_https).from_port == 443
+    error_message = "the load balancer must accept 443"
+  }
+  assert {
+    condition     = length(aws_acm_certificate.this) == 0 && length(aws_route53_record.alias) == 0
+    error_message = "nothing to request or point at without a domain"
+  }
+}
+
+run "domain_in_a_hosted_zone_gets_certificate_validation_and_alias" {
+  command = apply
+
+  variables {
+    domain_name     = "app.example.com"
+    route53_zone_id = "Z0123456789ABCDEFGHIJ"
+  }
+
+  override_resource {
+    target = aws_acm_certificate.this[0]
+    values = {
+      arn = "arn:aws:acm:ap-south-1:123456789012:certificate/99999999-2222-3333-4444-555555555555"
+      domain_validation_options = [{
+        domain_name           = "app.example.com"
+        resource_record_name  = "_x.app.example.com."
+        resource_record_type  = "CNAME"
+        resource_record_value = "_y.acm-validations.aws."
+      }]
+    }
+  }
+
+  assert {
+    condition     = one(aws_acm_certificate.this).validation_method == "DNS" && one(aws_acm_certificate.this).domain_name == "app.example.com"
+    error_message = "expected a DNS-validated certificate for the domain"
+  }
+  assert {
+    condition     = one(aws_route53_record.validation).name == "_x.app.example.com." && one(aws_route53_record.validation).type == "CNAME"
+    error_message = "expected the ACM validation record in the zone"
+  }
+  assert {
+    condition     = one(aws_route53_record.alias).name == "app.example.com" && one(aws_route53_record.alias).type == "A"
+    error_message = "expected an alias A record for the domain"
+  }
+  assert {
+    condition     = length(aws_lb_listener.https) == 1
+    error_message = "the requested certificate must be attached to an HTTPS listener"
+  }
+  assert {
+    condition     = output.url == "https://app.example.com"
+    error_message = "url must be the domain over HTTPS"
+  }
+}
+
+run "domain_without_a_zone_needs_a_certificate" {
+  command = plan
+
+  variables {
+    domain_name = "app.example.com"
+  }
+
+  expect_failures = [aws_acm_certificate.this]
+}
+
+run "domain_with_own_certificate_and_no_zone_creates_no_dns" {
+  command = apply
+
+  variables {
+    domain_name     = "app.example.com"
+    certificate_arn = "arn:aws:acm:ap-south-1:123456789012:certificate/11111111-2222-3333-4444-555555555555"
+  }
+
+  assert {
+    condition     = length(aws_acm_certificate.this) == 0 && length(aws_route53_record.alias) == 0 && length(aws_route53_record.validation) == 0
+    error_message = "no certificate request and no DNS records when the caller brings both"
+  }
+  assert {
+    condition     = output.url == "https://app.example.com"
+    error_message = "url must be the domain over HTTPS"
+  }
+}

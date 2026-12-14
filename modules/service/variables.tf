@@ -28,6 +28,30 @@ variable "instance_security_group_id" {
   type        = string
 }
 
+variable "certificate_arn" {
+  description = "ARN of an existing ACM certificate (in this region) for the HTTPS listener. Setting it turns HTTPS on and makes port 80 redirect to 443."
+  type        = string
+  default     = null
+}
+
+variable "domain_name" {
+  description = "Hostname the service is served on. Without certificate_arn, this module requests an ACM certificate for it and validates it by DNS, which needs route53_zone_id. With route53_zone_id it also creates the alias record."
+  type        = string
+  default     = null
+}
+
+variable "route53_zone_id" {
+  description = "Route 53 hosted zone that holds domain_name. Optional: leave null to manage DNS elsewhere."
+  type        = string
+  default     = null
+}
+
+variable "ssl_policy" {
+  description = "TLS policy for the HTTPS listener."
+  type        = string
+  default     = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+}
+
 variable "container_port" {
   description = "Port the application listens on inside the container."
   type        = number
