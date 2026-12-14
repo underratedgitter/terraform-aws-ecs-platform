@@ -106,6 +106,26 @@ variable "environment" {
   default     = {}
 }
 
+variable "secrets" {
+  description = <<-EOT
+    Secrets injected into the container as environment variables, as
+    { ENV_NAME = value_from }. `value_from` is a Secrets Manager ARN, optionally
+    followed by `:json_key::` to pick one key of a JSON secret, or an SSM
+    Parameter Store ARN. ECS reads them at task start using the execution role,
+    which gets read access to exactly these and nothing else.
+  EOT
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition = alltrue([
+      for v in values(var.secrets) :
+      startswith(v, "arn:aws:secretsmanager:") || startswith(v, "arn:aws:ssm:")
+    ])
+    error_message = "Every secret must be a Secrets Manager or SSM Parameter Store ARN."
+  }
+}
+
 variable "enable_alarms" {
   description = "Create CloudWatch alarms for 5xx rate and unhealthy hosts. The free tier covers ten alarms."
   type        = bool

@@ -286,6 +286,14 @@ data "aws_iam_policy_document" "task_assume" {
   }
 }
 
+locals {
+  secret_resource_arns = distinct([
+    for v in values(var.secrets) : join(":", slice(split(":", v), 0, min(7, length(split(":", v)))))
+  ])
+  secrets_manager_arns = [for a in local.secret_resource_arns : a if startswith(a, "arn:aws:secretsmanager:")]
+  ssm_parameter_arns   = [for a in local.secret_resource_arns : a if startswith(a, "arn:aws:ssm:")]
+}
+
 # AWS publishes AmazonECSTaskExecutionRolePolicy for this, but it grants ecr:*
 # read on every repository in the account and logs write on every group. This is
 # the same set of actions scoped to the one repository and the one log group.
@@ -309,6 +317,31 @@ data "aws_iam_policy_document" "execution" {
     ]
 
     resources = [aws_ecr_repository.this.arn]
+  }
+
+  # Only present when the service has secrets. The `:json_key::` suffix ECS uses
+  # to pick a key is not part of the resource ARN, so it is cut off (a Secrets
+  # Manager ARN has 7 colon-separated parts before it).
+  dynamic "statement" {
+    for_each = length(local.secrets_manager_arns) > 0 ? [1] : []
+
+    content {
+      sid       = "ReadSecretsManagerSecrets"
+      effect    = "Allow"
+      actions   = ["secretsmanager:GetSecretValue"]
+      resources = local.secrets_manager_arns
+    }
+  }
+
+  dynamic "statement" {
+    for_each = length(local.ssm_parameter_arns) > 0 ? [1] : []
+
+    content {
+      sid       = "ReadSsmParameters"
+      effect    = "Allow"
+      actions   = ["ssm:GetParameters"]
+      resources = local.ssm_parameter_arns
+    }
   }
 
   statement {
@@ -381,6 +414,10 @@ resource "aws_ecs_task_definition" "this" {
 
       environment = [
         for k, v in var.environment : { name = k, value = v }
+      ]
+
+      secrets = [
+        for k, v in var.secrets : { name = k, valueFrom = v }
       ]
 
       logConfiguration = {

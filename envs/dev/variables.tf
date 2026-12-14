@@ -75,3 +75,15 @@ variable "health_check_path" {
   type        = string
   default     = "/health"
 }
+
+variable "enable_postgres" {
+  description = "Create an RDS PostgreSQL instance in the private subnets, reachable only from the container hosts. Credentials reach the container as DB_USER and DB_PASSWORD from Secrets Manager."
+  type        = bool
+  default     = false
+}
+
+variable "enable_redis" {
+  description = "Create an ElastiCache Redis replication group in the private subnets, reachable only from the container hosts. The AUTH token reaches the container as REDIS_AUTH_TOKEN from Secrets Manager; connect over TLS (rediss://)."
+  type        = bool
+  default     = false
+}

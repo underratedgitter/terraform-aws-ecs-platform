@@ -215,6 +215,43 @@ traffic, not inbound service. The plan-on-PR job covers dev only.
 
 ---
 
+## Database and cache
+
+Both are off by default (they cost money) and switched on per environment:
+
+```hcl
+enable_postgres = true   # RDS PostgreSQL 16, db.t4g.micro, 20 GiB gp3
+enable_redis    = true   # ElastiCache Redis 7.1, cache.t4g.micro
+```
+
+They sit in the private subnets and their security groups accept connections
+only from the container hosts' security group. The service module's new
+`secrets` input injects credentials at task start:
+
+| Variable in the container | From |
+|---|---|
+| `DB_HOST`, `DB_PORT`, `DB_NAME` | plain environment |
+| `DB_USER`, `DB_PASSWORD` | Secrets Manager (key of the secret RDS manages) |
+| `REDIS_HOST`, `REDIS_PORT` | plain environment |
+| `REDIS_AUTH_TOKEN` | Secrets Manager (`rediss://`, TLS required) |
+
+The execution role is granted `GetSecretValue` on exactly those secrets
+(`ssm:GetParameters` for Parameter Store ARNs) and nothing wider.
+
+- **Postgres password never touches Terraform.** `manage_master_user_password`
+  makes RDS create and own the secret, so it is not in state or in a plan.
+- **The Redis token is in state.** ElastiCache cannot generate its own AUTH
+  token, so the module uses `random_password`. The state bucket is encrypted
+  and access-controlled; the Secrets Manager copy is what applications read.
+- **Dev vs prod.** Dev: single AZ, one day of backups, no final snapshot, one
+  Redis node. Prod: Multi-AZ, deletion protection, 14 days of backups, two Redis
+  nodes with automatic failover. Turning on a prod database roughly doubles its
+  instance cost for the standby.
+- **Not done.** No password rotation schedule, no custom KMS key (the AWS-managed
+  keys are used), no read replicas, no connection pooling (RDS Proxy).
+
+---
+
 ## HTTPS
 
 Optional, off by default. Set one of these in `envs/dev/terraform.tfvars`:
@@ -245,6 +282,12 @@ modules/
   service/            ALB, target group, listener, ECR repository with a
                       lifecycle policy, log group, both IAM roles, task
                       definition, service, and two CloudWatch alarms.
+  rds-postgres/       Optional. RDS PostgreSQL in the private subnets, encrypted,
+                      reachable only from the container hosts; RDS keeps the
+                      master password in Secrets Manager.
+  elasticache-redis/  Optional. Redis replication group with TLS and an AUTH
+                      token, reachable only from the container hosts; the
+                      token is stored in Secrets Manager.
 envs/dev/             Wires the three modules together and sets the container's
                       NODE_ENV and PORT. Cheap: no NAT, one host, plain HTTP
                       unless you give it a domain.
