@@ -1,0 +1,52 @@
+# checkov 3.x. Run from the repository root: `checkov --config-file .checkov.yaml`
+# Any finding NOT listed below fails CI, so a new resource has to meet the
+# checks or add a reasoned skip here.
+framework:
+  - terraform
+directory:
+  - .
+quiet: true
+compact: true
+skip-download: true # never contact the Prisma/Bridgecrew platform; no account or key
+download-external-modules: false
+
+# Each skip is a decision, not a silence. They fall in four groups.
+skip-check:
+  # --- Optional in dev, switched on in envs/prod (checkov cannot see the variable) ---
+  - CKV_AWS_150 # ALB deletion protection: `deletion_protection`, on in prod
+  - CKV_AWS_157 # RDS Multi-AZ: `multi_az`, on in prod
+  - CKV_AWS_293 # RDS deletion protection: `deletion_protection`, on in prod
+  - CKV2_AWS_50 # Redis Multi-AZ failover: on when `num_cache_clusters` >= 2, which prod sets
+  - CKV_AWS_65 # Container Insights: `container_insights`, on in prod, billed per metric
+  - CKV_AWS_338 # 1-year log retention: `log_retention_days` is 14 dev / 90 prod, a cost choice
+  - CKV_AWS_2 # ALB listener protocol HTTP: dev can be HTTP-only; with a certificate it only redirects to 443
+  - CKV_AWS_260 # Port 80 open to the world: needed for the redirect to HTTPS (and dev HTTP)
+  - CKV_AWS_378 # Target group protocol HTTP: TLS ends at the load balancer; traffic stays inside the VPC
+
+  # --- Cost, per month, for a platform meant to fit a free tier ---
+  - CKV2_AWS_28 # WAF in front of the ALB: ~$6/month plus rules
+  - CKV_AWS_91 # ALB access logs: needs an S3 bucket and policy of its own
+  - CKV_AWS_118 # RDS enhanced monitoring
+  - CKV_AWS_353 # RDS Performance Insights
+  - CKV_AWS_129 # RDS log exports: creates log groups with no retention
+  - CKV2_AWS_30 # RDS query logging
+
+  # --- Customer-managed KMS keys (~$1/month each, and a key policy to maintain) ---
+  # Everything is encrypted at rest with AWS-managed keys; these ask for a CMK.
+  - CKV_AWS_119 # DynamoDB lock table
+  - CKV_AWS_136 # ECR
+  - CKV_AWS_145 # S3 state bucket
+  - CKV_AWS_149 # Secrets Manager (Redis token)
+  - CKV_AWS_158 # CloudWatch log groups
+  - CKV_AWS_191 # ElastiCache
+
+  # --- Not applicable or not worth it here ---
+  - CKV_AWS_26 # SNS encryption: CloudWatch alarms cannot publish to a topic using the AWS-managed key
+  - CKV_AWS_51 # Immutable ECR tags: the documented first push uses a movable `latest`; deploys use unique SHA tags
+  - CKV_AWS_341 # IMDS hop limit 2: required for containers on a bridge network (IMDSv2 is still enforced)
+  - CKV_AWS_161 # RDS IAM auth: the app uses the Secrets Manager credential
+  - CKV2_AWS_57 # Secrets Manager rotation: no rotation lambda is shipped (see README)
+  - CKV_AWS_144 # State bucket cross-region replication
+  - CKV_AWS_18 # State bucket access logging (needs a second bucket)
+  - CKV2_AWS_62 # State bucket event notifications
+  - CKV_AWS_394 # Pin AZ identity: az_count slices the first N available AZs of the region

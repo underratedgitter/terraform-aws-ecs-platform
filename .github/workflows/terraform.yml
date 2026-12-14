@@ -98,6 +98,19 @@ jobs:
         with:
           sarif_file: trivy.sarif
 
+  # Blocking, unlike Trivy above: everything it would flag today is either fixed or
+  # skipped with a reason in .checkov.yaml, so a new finding is a new decision.
+  # Runs offline; no Bridgecrew/Prisma account or API key is used.
+  checkov:
+    name: Checkov policy checks
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Checkov
+        run: pipx run --spec checkov==3.4.15 checkov --config-file .checkov.yaml
+
   plan:
     name: Plan dev
     runs-on: ubuntu-latest
