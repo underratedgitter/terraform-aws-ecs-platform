@@ -3,8 +3,8 @@ name: Terraform
 on:
   push:
     branches: [main]
+  # Any base branch, so PRs stacked on other PRs are checked too.
   pull_request:
-    branches: [main]
 
 # A plan takes the state lock. Two runs on the same branch would fight over it.
 concurrency:

@@ -351,8 +351,8 @@ envs/prod/            The same modules with production settings: see below.
 
 ## CI
 
-`.github/workflows/terraform.yml` runs on every push to `main` and every pull
-request that targets it.
+`.github/workflows/terraform.yml` runs on every push to `main` and on every pull
+request, whatever its base branch (so stacked PRs are checked too).
 
 - **fmt, validate, lint** — `terraform fmt -check -recursive` and
   `terraform validate` with `-backend=false`, so validation needs no AWS
