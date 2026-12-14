@@ -200,3 +200,61 @@ run "deletion_protection_can_be_switched_on" {
     error_message = "production sets deletion_protection and the load balancer must honour it"
   }
 }
+
+run "no_secrets_by_default" {
+  command = apply
+
+  assert {
+    condition     = length(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].secrets) == 0
+    error_message = "a service without secrets must inject none"
+  }
+  assert {
+    condition     = length(data.aws_iam_policy_document.execution.statement) == 3
+    error_message = "without secrets the execution role gets only ECR auth, image pull and log writes"
+  }
+}
+
+run "secrets_are_injected_and_the_execution_role_can_read_only_those" {
+  command = apply
+
+  variables {
+    secrets = {
+      DB_PASSWORD = "arn:aws:secretsmanager:ap-south-1:123456789012:secret:app/db-AbCdEf:password::"
+      DB_USER     = "arn:aws:secretsmanager:ap-south-1:123456789012:secret:app/db-AbCdEf:username::"
+      API_KEY     = "arn:aws:ssm:ap-south-1:123456789012:parameter/app/api-key"
+    }
+  }
+
+  assert {
+    condition = (
+      length(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].secrets) == 3 &&
+      contains(
+        [for s in jsondecode(aws_ecs_task_definition.this.container_definitions)[0].secrets : s.valueFrom],
+        "arn:aws:secretsmanager:ap-south-1:123456789012:secret:app/db-AbCdEf:password::"
+      )
+    )
+    error_message = "each secret must reach the container definition as name + valueFrom"
+  }
+  assert {
+    condition     = local.secrets_manager_arns == ["arn:aws:secretsmanager:ap-south-1:123456789012:secret:app/db-AbCdEf"]
+    error_message = "two keys of one secret grant one resource, without the :json_key:: suffix"
+  }
+  assert {
+    condition     = local.ssm_parameter_arns == ["arn:aws:ssm:ap-south-1:123456789012:parameter/app/api-key"]
+    error_message = "SSM parameter ARNs are granted as they are"
+  }
+  assert {
+    condition     = length(data.aws_iam_policy_document.execution.statement) == 5
+    error_message = "secrets add one Secrets Manager and one SSM statement"
+  }
+}
+
+run "secret_must_be_an_arn" {
+  command = plan
+
+  variables {
+    secrets = { DB_PASSWORD = "hunter2" }
+  }
+
+  expect_failures = [var.secrets]
+}
