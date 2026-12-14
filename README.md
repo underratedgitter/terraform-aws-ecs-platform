@@ -139,8 +139,7 @@ backup storage beyond the size of the database.
 Free tier: in the first 12 months of an account, 750 hours a month of
 `t3.micro` and of ALB, 30 GiB of EBS and 10 alarms are free, which is why dev is
 close to $0 in that window. **The NAT gateway, RDS Multi-AZ, ElastiCache and prod
-are not covered.** The earlier README figure of about $32 for the NAT gateway
-was out of date; the current rate is $40.88.
+are not covered.**
 
 `terraform destroy` in `envs/dev` removes everything except the state bucket,
 the lock table and the CI role, all of which live in `bootstrap`; the bucket and
@@ -363,6 +362,14 @@ request that targets it.
 - **deploy script test** — `.github/scripts/test-render-task-definition.sh`
   checks how a task definition is rewritten for a new image, against a recorded
   `describe-task-definition` response. Needs only bash and jq.
+- **Checkov** — policy checks on the HCL (`.checkov.yaml`, checkov 3.4.15,
+  offline: no Bridgecrew/Prisma account or key). Unlike Trivy this **blocks**.
+  Of 32 findings on first run none were hidden: each is skipped in
+  `.checkov.yaml` with a reason (optional in dev and on in prod, costs money,
+  customer-managed KMS keys, or not applicable). A new finding therefore fails
+  the PR until it is fixed or skipped with a reason. The skips are global by
+  check ID, so they also hide a future resource that should have met the check;
+  review that file when adding resources.
 - **plan on pull requests** — runs after `static` passes, assumes the OIDC role,
   plans `envs/dev`, and posts the output as a PR comment. Skips cleanly when
   `AWS_ROLE_ARN` or `TF_STATE_BUCKET` is not set, so a fork does not fail on a
