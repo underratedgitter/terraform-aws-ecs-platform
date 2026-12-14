@@ -50,8 +50,8 @@ to a PaaS that hides all of the below.
 
 ## The decisions worth arguing about
 
-**No NAT gateway by default.** A NAT gateway is about $32/month before data
-processing — more than everything else here combined, and not in the free tier.
+**No NAT gateway by default.** A NAT gateway is about $41/month before data
+processing — more than everything else in dev combined, and not in the free tier.
 With `enable_nat_gateway = false` the container hosts run in the public subnets
 with a public IP, because a private subnet with no NAT cannot reach ECR or the
 ECS control plane and the instance simply never joins the cluster. They are not
@@ -110,18 +110,37 @@ running version back to whatever the tfvars said.
 
 ## Cost
 
-Sized to sit inside the 12-month AWS free tier. Numbers are `ap-south-1`,
-on-demand, as a sanity check rather than a quote.
+Monthly figures for `ap-south-1`, **on-demand, USD, 730 hours**, taken from the
+public AWS Price List API on 2026-12-14 (the `index.json` for AmazonEC2,
+AWSELB, AmazonRDS, AmazonElastiCache and AmazonCloudWatch in that region). They
+are what the resources cost once the free tier is gone, not a quote: data
+transfer, load balancer capacity units (LCUs), request volume and taxes are
+extra. Check the [AWS Pricing Calculator](https://calculator.aws/) before you
+rely on them.
 
-| | Free tier | After it lapses |
-|---|---|---|
-| EC2 `t3.micro` × 1 | 750 h/month | ~$7.50/month |
-| Application Load Balancer | 750 h/month + 15 LCU | ~$18/month |
-| EBS gp3 30 GiB | 30 GiB | ~$2.40/month |
-| ECR | 500 MB | $0.10/GB/month |
-| S3 state + DynamoDB locks | 5 GB S3 / 25 GB DynamoDB | pennies |
-| CloudWatch Logs + 4 alarms | 5 GB ingest, 10 alarms | $0.50/GB |
-| **NAT gateway** *(off by default)* | **not included** | **~$32/month + $0.045/GB** |
+| Line item | Unit price | dev | prod |
+|---|---|---:|---:|
+| EC2 `t3.micro` (dev, 1) / `t3.small` (prod, 2) | $0.0112 / $0.0224 per hour | 8.18 | 32.70 |
+| Application Load Balancer, hours only | $0.0239 per hour (+ $0.008 per LCU-hour) | 17.45 | 17.45 |
+| EBS gp3, 30 GiB per host | $0.0912 per GiB-month | 2.74 | 5.47 |
+| NAT gateway, hours only | $0.056 per hour (+ $0.056 per GB processed) | off | 40.88 |
+| CloudWatch alarms (4) | $0.10 per alarm-month; 10 free | 0.40 | 0.40 |
+| **Base total** | | **~28** | **~97** |
+| *Optional:* RDS PostgreSQL `db.t4g.micro`, 20 GiB gp3 | $0.021 per hour, $0.131 per GiB-month (Multi-AZ: $0.042, $0.262) | 17.95 | 35.90 |
+| *Optional:* ElastiCache Redis `cache.t4g.micro` | $0.020 per node-hour | 14.60 (1 node) | 29.20 (2 nodes) |
+| **With both optional stores** | | **~61** | **~162** |
+
+Not in the table, because they depend on use: CloudWatch Logs ingest
+($0.67/GB), Container Insights and VPC flow logs (prod), ECR storage, Secrets
+Manager (billed per secret), public IPv4 addresses (billed per hour; I did not
+check this rate), each extra `t3.small` host autoscaling adds ($16.35), and RDS
+backup storage beyond the size of the database.
+
+Free tier: in the first 12 months of an account, 750 hours a month of
+`t3.micro` and of ALB, 30 GiB of EBS and 10 alarms are free, which is why dev is
+close to $0 in that window. **The NAT gateway, RDS Multi-AZ, ElastiCache and prod
+are not covered.** The earlier README figure of about $32 for the NAT gateway
+was out of date; the current rate is $40.88.
 
 `terraform destroy` in `envs/dev` removes everything except the state bucket,
 the lock table and the CI role, all of which live in `bootstrap`; the bucket and
