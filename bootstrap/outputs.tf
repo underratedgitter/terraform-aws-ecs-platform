@@ -32,3 +32,8 @@ output "backend_block" {
     }
   EOT
 }
+
+output "deploy_role_arns" {
+  description = "Role ARN per environment. Set each as the AWS_ROLE_ARN variable of the matching GitHub environment."
+  value       = { for env, role in aws_iam_role.deploy : env => role.arn }
+}

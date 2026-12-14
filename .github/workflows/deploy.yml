@@ -1,0 +1,125 @@
+name: Deploy
+
+# Builds the application image from `app/` (or the `context` input) and rolls it
+# out to dev, then to prod after a person approves it. Terraform is never run
+# here: this only changes which image the service runs.
+#
+# Prerequisites, all one-time and done by a person:
+#   1. bootstrap applied with github_repository set (creates the deploy roles).
+#   2. GitHub environments `dev` and `prod` created. On `prod`, add required
+#      reviewers: that is the manual approval.
+#   3. In each environment, variables AWS_ROLE_ARN (from `terraform output
+#      deploy_role_arns`), AWS_REGION and PROJECT (default ecs-platform).
+#   4. envs/<env> applied once, so the repository, cluster and service exist.
+
+on:
+  push:
+    branches: [main]
+    paths: ["app/**", ".github/workflows/deploy.yml", ".github/actions/deploy/**", ".github/scripts/**"]
+  workflow_dispatch:
+    inputs:
+      context:
+        description: Docker build context
+        default: app
+      environments:
+        description: Where to deploy
+        type: choice
+        options: [dev, dev then prod]
+        default: dev
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false # never cut a rollout off half way
+
+permissions:
+  contents: read
+
+env:
+  CONTEXT: ${{ inputs.context || 'app' }}
+
+jobs:
+  build:
+    name: Build image
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.guard.outputs.ready }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # A repository with no application yet (this one, until you add `app/`)
+      # skips cleanly rather than failing every push.
+      - name: Check for a Dockerfile
+        id: guard
+        run: |
+          if [ -f "${CONTEXT}/Dockerfile" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No ${CONTEXT}/Dockerfile, nothing to deploy."
+          fi
+
+      - name: Build
+        if: steps.guard.outputs.ready == 'true'
+        run: |
+          docker build --tag app:${{ github.sha }} "$CONTEXT"
+          docker save app:${{ github.sha }} | gzip > image.tar.gz
+
+      - uses: actions/upload-artifact@v7
+        if: steps.guard.outputs.ready == 'true'
+        with:
+          name: image
+          path: image.tar.gz
+          retention-days: 1
+
+  dev:
+    name: Deploy dev
+    needs: build
+    if: needs.build.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    environment: dev
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: image
+      - uses: ./.github/actions/deploy
+        with:
+          role-arn: ${{ vars.AWS_ROLE_ARN }}
+          region: ${{ vars.AWS_REGION }}
+          name: ${{ vars.PROJECT || 'ecs-platform' }}-dev
+          image-archive: image.tar.gz
+          local-image: app:${{ github.sha }}
+          tag: ${{ github.sha }}
+
+  prod:
+    name: Deploy prod
+    needs: [build, dev]
+    # Same image bytes as dev, not a rebuild. Waits for a reviewer on the `prod`
+    # environment before the job starts, so no credentials exist until approved.
+    if: >-
+      needs.build.outputs.ready == 'true' &&
+      (github.event_name == 'push' || inputs.environments == 'dev then prod')
+    runs-on: ubuntu-latest
+    environment: prod
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: image
+      - uses: ./.github/actions/deploy
+        with:
+          role-arn: ${{ vars.AWS_ROLE_ARN }}
+          region: ${{ vars.AWS_REGION }}
+          name: ${{ vars.PROJECT || 'ecs-platform' }}-prod
+          image-archive: image.tar.gz
+          local-image: app:${{ github.sha }}
+          tag: ${{ github.sha }}

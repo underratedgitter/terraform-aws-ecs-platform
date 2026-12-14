@@ -272,7 +272,8 @@ must be in the same region as the load balancer.
 ## Layout
 
 ```
-bootstrap/            S3 state bucket, DynamoDB lock table, GitHub OIDC role.
+bootstrap/            S3 state bucket, DynamoDB lock table, GitHub OIDC roles
+                      (plan, and one deploy role per environment).
                       Local state — it creates the bucket everything else uses.
 modules/
   network/            VPC, subnets across 2 AZs, IGW, optional NAT, optional
@@ -311,6 +312,9 @@ request that targets it.
 - **Trivy config scan** — HIGH and CRITICAL misconfiguration check on the HCL,
   with `--exit-code 0` so it reports rather than blocks. Results are uploaded as
   SARIF so findings land in the Security tab rather than scrolling past in a log.
+- **deploy script test** — `.github/scripts/test-render-task-definition.sh`
+  checks how a task definition is rewritten for a new image, against a recorded
+  `describe-task-definition` response. Needs only bash and jq.
 - **plan on pull requests** — runs after `static` passes, assumes the OIDC role,
   plans `envs/dev`, and posts the output as a PR comment. Skips cleanly when
   `AWS_ROLE_ARN` or `TF_STATE_BUCKET` is not set, so a fork does not fail on a
@@ -319,6 +323,47 @@ request that targets it.
 Repository variables it reads: `AWS_ROLE_ARN`, `AWS_REGION`, `TF_STATE_BUCKET`,
 `TF_LOCK_TABLE` — the values of `bootstrap`'s `ci_role_arn`, `region`,
 `state_bucket` and `lock_table` outputs. No secrets.
+
+---
+
+## Deploying the application
+
+`.github/workflows/deploy.yml` ships a new image. It never runs Terraform.
+
+1. On a push to `main` that touches `app/` (or by hand, with a different
+   `context`), it builds `app/Dockerfile` and saves the image. No Dockerfile, no
+   job: it skips with a notice.
+2. **dev** pushes the image to ECR tagged with the commit SHA, registers a new
+   task definition revision with that image (everything else copied from the
+   current one, by `.github/scripts/render-task-definition.sh`), updates the
+   service and waits for it to settle. The service's circuit breaker rolls a
+   failing deployment back, and the job fails.
+3. **prod** does the same with the *same image bytes*, but only after a reviewer
+   approves the `prod` environment.
+
+Terraform and CI never fight over the image: the service ignores changes to
+`task_definition`, so `apply` does not revert a deploy.
+
+One-time setup, by a person (the workflow cannot do this for you):
+
+- Apply `bootstrap` with `github_repository` set. It now also creates
+  `ecs-platform-deploy-dev` and `-prod`. Each trusts exactly one GitHub
+  environment (`repo:<owner>/<repo>:environment:<name>`, no wildcard) and can
+  push to that environment's ECR repository, register task definitions, update
+  that environment's service and pass its two task roles to ECS. It cannot
+  change infrastructure. See `terraform output deploy_role_arns`.
+- Create the GitHub environments `dev` and `prod`; on `prod`, add **required
+  reviewers**. That is the manual approval, and it is also what gates the AWS
+  credential, because the prod role only trusts jobs that declare that
+  environment.
+- In each environment set the variables `AWS_ROLE_ARN` (that environment's
+  deploy role), `AWS_REGION`, and optionally `PROJECT` (default `ecs-platform`).
+- Apply `envs/dev` (and `envs/prod`) once so the repository, cluster and service
+  exist.
+
+If you keep the application in another repository, copy the workflow and the
+composite action there and set `github_repository` in `bootstrap` to that
+repository; the role's trust is per repository.
 
 ---
 
@@ -338,9 +383,10 @@ is the thing that makes the rest of it hard to trust:
 - **No autoscaling on the service.** The ASG scales hosts through the capacity
   provider; the ECS service itself sits at a fixed `desired_count`. Application
   autoscaling on ALB request count per target is the obvious next thing.
-- **No deploy pipeline.** CI validates and plans; it never applies. Registering
-  the new task revision and updating the service is left to whatever ships the
-  application.
+- **No infrastructure pipeline.** CI validates and plans; it never applies. The
+  deploy workflow only swaps the image (see
+  [Deploying the application](#deploying-the-application)). It has not been run
+  against a real account.
 
 ---
 
