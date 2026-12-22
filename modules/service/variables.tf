@@ -23,9 +23,9 @@ variable "capacity_provider_name" {
   type        = string
 }
 
-variable "instance_security_group_id" {
-  description = "Security group on the container hosts. The load balancer is granted access to the ephemeral port range on it."
-  type        = string
+variable "task_subnet_ids" {
+  description = "Subnets for the tasks' network interfaces: the ones the container hosts run in. Task interfaces never get a public IP, so tasks reach the internet only from private subnets behind a NAT gateway."
+  type        = list(string)
 }
 
 variable "certificate_arn" {

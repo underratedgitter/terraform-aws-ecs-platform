@@ -67,8 +67,8 @@ resource "aws_security_group" "instance" {
   }
 }
 
-# Outbound only. Nothing may reach these hosts except through a rule added by the
-# service module, which opens the ephemeral port range to the load balancer alone.
+# Outbound only. Tasks have their own network interfaces and security group, so
+# nothing needs to reach the hosts themselves.
 resource "aws_vpc_security_group_egress_rule" "instance_all" {
   security_group_id = aws_security_group.instance.id
   description       = "Pull images from ECR, reach the ECS control plane, ship logs"

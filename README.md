@@ -21,13 +21,13 @@ to a PaaS that hides all of the below.
                         │  ALB  :80      │   sg: 0.0.0.0/0 → :80
                         │  2 public AZs  │
                         └───────┬────────┘
-                                │ ephemeral 32768-65535
+                                │ container port (3000)
                                 │ (source: the ALB's security group, nothing else)
         ┌───────────────────────▼───────────────────────┐
         │  ECS cluster — EC2 capacity provider          │
         │  ┌─────────────────────────────────────────┐  │
         │  │ t3.micro  ·  ASG 1-2  ·  IMDSv2 only    │  │
-        │  │   task: bridge net, dynamic host port   │  │
+        │  │   task: awsvpc, own ENI and SG          │  │
         │  │   256 CPU / 256 MiB, hard memory limit  │  │
         │  └─────────────────────────────────────────┘  │
         └───────┬───────────────────────┬───────────────┘
@@ -55,18 +55,23 @@ processing — more than everything else here combined, and not in the free tier
 With `enable_nat_gateway = false` the container hosts run in the public subnets
 with a public IP, because a private subnet with no NAT cannot reach ECR or the
 ECS control plane and the instance simply never joins the cluster. They are not
-exposed by that: the only ingress rule on them sources from the load balancer's
-security group. Set it to `true` and the same code moves them to private subnets
+exposed by that: their security group has no ingress rule. Tasks are different:
+their network interfaces never get a public IP, so without the NAT gateway the
+application has no outbound internet access (image pulls, logs and secrets go
+through the host and keep working). Set it to `true` and the same code moves them to private subnets
 and drops their public IPs — `workload_subnet_ids` switches, nothing else changes.
 
 **One NAT gateway, not one per AZ**, when it is on. Halves the cost and creates a
 single-AZ dependency for outbound traffic. Correct for dev, wrong for production,
 and written down here so it is a decision rather than an oversight.
 
-**`bridge` networking with a dynamic host port**, not `awsvpc`. A t3.micro
-supports two ENIs in total, so `awsvpc` caps the host at roughly one task and
-makes a rolling deploy impossible on a single node. Dynamic ports let the new
-task come up beside the old one.
+**`awsvpc` networking**, not `bridge` with a dynamic host port. Every task gets its
+own network interface and security group, so the load balancer reaches one port on
+the tasks, and the databases admit this service rather than every container on the
+hosts. The price is density: a t3.micro supports two ENIs, one of them the host's,
+so it runs one task, and a t3.small runs two. ENI trunking does not support t3. On
+a single t3.micro a rolling deploy therefore waits for the capacity provider to
+add a second host.
 
 **No CPU limit on the task, a hard memory limit.** CPU is compressible — a task
 over its share is slowed. Memory is not: over the limit, something is killed.
@@ -180,6 +185,20 @@ a new task revision.
 Do not set `desired_count = 0` to get around this: the service ignores changes to
 `desired_count`, so raising it later would not take effect.
 
+### Moving an existing stack from bridge to awsvpc
+
+The first apply after this change replaces the target group and the ECS service.
+The service keeps its name, so the old one is destroyed before the new one starts:
+**expect downtime** until the new tasks pass their health checks.
+
+1. Set `image_tag` to the tag that is running now. The new service starts from
+   Terraform's task definition, not from the last one CI deployed.
+2. With `enable_postgres` or `enable_redis` on, first run
+   `terraform apply -target=module.service.aws_security_group.tasks`. Their rules
+   are keyed by security group ID, which has to exist before they can be planned.
+3. Plan, check that only the service, its target group, task definition and
+   security group rules change, and apply in a quiet period.
+
 ### Tearing it down
 
 ```bash
@@ -200,7 +219,7 @@ range (`10.30.0.0/16`) and the name suffix `-prod`, so both can live in one acco
 | | dev | prod |
 |---|---|---|
 | NAT gateway, hosts in private subnets (no public IP) | off | **on** |
-| Container hosts / tasks | 1 / 1 | **2 / 2** (ASG 2–4) |
+| Container hosts / tasks | 1 / 1 (ASG 1–2) | **2 / 2** (ASG 2–4) |
 | Instance type | `t3.micro` | `t3.small` |
 | HTTPS | optional | **required** (the plan fails without `domain_name` or `certificate_arn`) |
 | Load balancer deletion protection | off | **on** |
@@ -225,7 +244,7 @@ enable_redis    = true   # ElastiCache Redis 7.1, cache.t4g.micro
 ```
 
 They sit in the private subnets and their security groups accept connections
-only from the container hosts' security group. The service module's new
+only from the service's task security group. The service module's new
 `secrets` input injects credentials at task start:
 
 | Variable in the container | From |
@@ -284,10 +303,10 @@ modules/
                       lifecycle policy, log group, both IAM roles, task
                       definition, service, and two CloudWatch alarms.
   rds-postgres/       Optional. RDS PostgreSQL in the private subnets, encrypted,
-                      reachable only from the container hosts; RDS keeps the
+                      reachable only from the service's tasks; RDS keeps the
                       master password in Secrets Manager.
   elasticache-redis/  Optional. Redis replication group with TLS and an AUTH
-                      token, reachable only from the container hosts; the
+                      token, reachable only from the service's tasks; the
                       token is stored in Secrets Manager.
 envs/dev/             Wires the three modules together and sets the container's
                       NODE_ENV and PORT. Cheap: no NAT, one host, plain HTTP

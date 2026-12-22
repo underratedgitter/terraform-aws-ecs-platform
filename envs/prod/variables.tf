@@ -81,13 +81,13 @@ variable "certificate_arn" {
 }
 
 variable "enable_postgres" {
-  description = "Create an RDS PostgreSQL instance in the private subnets, reachable only from the container hosts. Credentials reach the container as DB_USER and DB_PASSWORD from Secrets Manager. Multi-AZ, deletion-protected, 14 days of backups."
+  description = "Create an RDS PostgreSQL instance in the private subnets, reachable only from the service's tasks. Credentials reach the container as DB_USER and DB_PASSWORD from Secrets Manager. Multi-AZ, deletion-protected, 14 days of backups."
   type        = bool
   default     = false
 }
 
 variable "enable_redis" {
-  description = "Create an ElastiCache Redis replication group in the private subnets, reachable only from the container hosts. The AUTH token reaches the container as REDIS_AUTH_TOKEN from Secrets Manager; connect over TLS (rediss://). Two nodes with automatic failover."
+  description = "Create an ElastiCache Redis replication group in the private subnets, reachable only from the service's tasks. The AUTH token reaches the container as REDIS_AUTH_TOKEN from Secrets Manager; connect over TLS (rediss://). Two nodes with automatic failover."
   type        = bool
   default     = false
 }
