@@ -28,6 +28,24 @@ variable "enable_nat_gateway" {
   default     = false
 }
 
+variable "domain_name" {
+  description = "Hostname to serve the service on over HTTPS. With route53_zone_id this creates the ACM certificate, its DNS validation and the alias record."
+  type        = string
+  default     = null
+}
+
+variable "route53_zone_id" {
+  description = "Route 53 hosted zone containing domain_name. Leave null to manage DNS yourself and pass certificate_arn."
+  type        = string
+  default     = null
+}
+
+variable "certificate_arn" {
+  description = "Existing ACM certificate for the HTTPS listener. Setting it, or domain_name, turns HTTPS on and redirects port 80 to 443."
+  type        = string
+  default     = null
+}
+
 variable "instance_type" {
   description = "Container host instance type."
   type        = string
@@ -56,4 +74,16 @@ variable "health_check_path" {
   description = "Load balancer health check path."
   type        = string
   default     = "/health"
+}
+
+variable "enable_postgres" {
+  description = "Create an RDS PostgreSQL instance in the private subnets, reachable only from the container hosts. Credentials reach the container as DB_USER and DB_PASSWORD from Secrets Manager."
+  type        = bool
+  default     = false
+}
+
+variable "enable_redis" {
+  description = "Create an ElastiCache Redis replication group in the private subnets, reachable only from the container hosts. The AUTH token reaches the container as REDIS_AUTH_TOKEN from Secrets Manager; connect over TLS (rediss://)."
+  type        = bool
+  default     = false
 }

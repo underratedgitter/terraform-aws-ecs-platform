@@ -27,3 +27,9 @@ variable "create_oidc_provider" {
   type        = bool
   default     = true
 }
+
+variable "deploy_environments" {
+  description = "GitHub environments that get a deploy role (push an image, update that environment's ECS service). Only used when github_repository is set."
+  type        = list(string)
+  default     = ["dev", "prod"]
+}

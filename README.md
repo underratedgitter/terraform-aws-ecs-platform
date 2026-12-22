@@ -191,10 +191,89 @@ The state bucket and lock table survive on purpose. Remove `prevent_destroy` in
 
 ---
 
+## Production
+
+`envs/prod` is `envs/dev` with the settings a real service needs. It has its own
+state key (`envs/prod/terraform.tfstate`) in the same bucket, a different VPC
+range (`10.30.0.0/16`) and the name suffix `-prod`, so both can live in one account.
+
+| | dev | prod |
+|---|---|---|
+| NAT gateway, hosts in private subnets (no public IP) | off | **on** |
+| Container hosts / tasks | 1 / 1 | **2 / 2** (ASG 2–4) |
+| Instance type | `t3.micro` | `t3.small` |
+| HTTPS | optional | **required** (the plan fails without `domain_name` or `certificate_arn`) |
+| Load balancer deletion protection | off | **on** |
+| VPC flow logs, Container Insights | off | **on** |
+| Log retention | 14 days | 90 days |
+
+Set it up the same way as dev, from `envs/prod` with its own `backend.hcl` and
+`terraform.tfvars` (see `terraform.tfvars.example`). To tear it down, first set
+`deletion_protection = false` in `envs/prod/main.tf` and apply, then destroy.
+There is still one NAT gateway, not one per AZ: an AZ outage cuts outbound
+traffic, not inbound service. The plan-on-PR job covers dev only.
+
+---
+
+## Database and cache
+
+Both are off by default (they cost money) and switched on per environment:
+
+```hcl
+enable_postgres = true   # RDS PostgreSQL 16, db.t4g.micro, 20 GiB gp3
+enable_redis    = true   # ElastiCache Redis 7.1, cache.t4g.micro
+```
+
+They sit in the private subnets and their security groups accept connections
+only from the container hosts' security group. The service module's new
+`secrets` input injects credentials at task start:
+
+| Variable in the container | From |
+|---|---|
+| `DB_HOST`, `DB_PORT`, `DB_NAME` | plain environment |
+| `DB_USER`, `DB_PASSWORD` | Secrets Manager (key of the secret RDS manages) |
+| `REDIS_HOST`, `REDIS_PORT` | plain environment |
+| `REDIS_AUTH_TOKEN` | Secrets Manager (`rediss://`, TLS required) |
+
+The execution role is granted `GetSecretValue` on exactly those secrets
+(`ssm:GetParameters` for Parameter Store ARNs) and nothing wider.
+
+- **Postgres password never touches Terraform.** `manage_master_user_password`
+  makes RDS create and own the secret, so it is not in state or in a plan.
+- **The Redis token is in state.** ElastiCache cannot generate its own AUTH
+  token, so the module uses `random_password`. The state bucket is encrypted
+  and access-controlled; the Secrets Manager copy is what applications read.
+- **Dev vs prod.** Dev: single AZ, one day of backups, no final snapshot, one
+  Redis node. Prod: Multi-AZ, deletion protection, 14 days of backups, two Redis
+  nodes with automatic failover. Turning on a prod database roughly doubles its
+  instance cost for the standby.
+- **Not done.** No password rotation schedule, no custom KMS key (the AWS-managed
+  keys are used), no read replicas, no connection pooling (RDS Proxy).
+
+---
+
+## HTTPS
+
+Optional, off by default. Set one of these in `envs/dev/terraform.tfvars`:
+
+| You have | Set | What you get |
+|---|---|---|
+| A Route 53 hosted zone | `domain_name`, `route53_zone_id` | ACM certificate, its DNS validation, the HTTPS listener and an alias record |
+| A certificate already | `certificate_arn` (and `domain_name` for the `url` output) | The HTTPS listener with that certificate; DNS is yours |
+
+Either way the load balancer opens 443, serves TLS 1.3 with a 1.2 fallback
+(`ELBSecurityPolicy-TLS13-1-2-2021-06`) and port 80 answers with a permanent
+redirect to 443. `domain_name` on its own fails the plan, because ACM cannot
+validate a certificate without somewhere to put the DNS record. The certificate
+must be in the same region as the load balancer.
+
+---
+
 ## Layout
 
 ```
-bootstrap/            S3 state bucket, DynamoDB lock table, GitHub OIDC role.
+bootstrap/            S3 state bucket, DynamoDB lock table, GitHub OIDC roles
+                      (plan, and one deploy role per environment).
                       Local state — it creates the bucket everything else uses.
 modules/
   network/            VPC, subnets across 2 AZs, IGW, optional NAT, optional
@@ -204,9 +283,16 @@ modules/
   service/            ALB, target group, listener, ECR repository with a
                       lifecycle policy, log group, both IAM roles, task
                       definition, service, and two CloudWatch alarms.
+  rds-postgres/       Optional. RDS PostgreSQL in the private subnets, encrypted,
+                      reachable only from the container hosts; RDS keeps the
+                      master password in Secrets Manager.
+  elasticache-redis/  Optional. Redis replication group with TLS and an AUTH
+                      token, reachable only from the container hosts; the
+                      token is stored in Secrets Manager.
 envs/dev/             Wires the three modules together and sets the container's
-                      NODE_ENV and PORT. One file to copy for a second
-                      environment.
+                      NODE_ENV and PORT. Cheap: no NAT, one host, plain HTTP
+                      unless you give it a domain.
+envs/prod/            The same modules with production settings: see below.
 ```
 
 ---
@@ -220,11 +306,15 @@ request that targets it.
   `terraform validate` with `-backend=false`, so validation needs no AWS
   credentials at all. Runs against `bootstrap`, `envs/dev` and each module
   separately, because a module that is only ever validated through its caller
-  stops being independently valid without anyone noticing. `tflint` runs
-  recursively over the same tree.
+  stops being independently valid without anyone noticing. `terraform test`
+  runs each module's `tests/` against a mocked AWS provider (no credentials, no
+  resources). `tflint` runs recursively over the same tree.
 - **Trivy config scan** — HIGH and CRITICAL misconfiguration check on the HCL,
   with `--exit-code 0` so it reports rather than blocks. Results are uploaded as
   SARIF so findings land in the Security tab rather than scrolling past in a log.
+- **deploy script test** — `.github/scripts/test-render-task-definition.sh`
+  checks how a task definition is rewritten for a new image, against a recorded
+  `describe-task-definition` response. Needs only bash and jq.
 - **plan on pull requests** — runs after `static` passes, assumes the OIDC role,
   plans `envs/dev`, and posts the output as a PR comment. Skips cleanly when
   `AWS_ROLE_ARN` or `TF_STATE_BUCKET` is not set, so a fork does not fail on a
@@ -236,14 +326,56 @@ Repository variables it reads: `AWS_ROLE_ARN`, `AWS_REGION`, `TF_STATE_BUCKET`,
 
 ---
 
+## Deploying the application
+
+`.github/workflows/deploy.yml` ships a new image. It never runs Terraform.
+
+1. On a push to `main` that touches `app/` (or by hand, with a different
+   `context`), it builds `app/Dockerfile` and saves the image. No Dockerfile, no
+   job: it skips with a notice.
+2. **dev** pushes the image to ECR tagged with the commit SHA, registers a new
+   task definition revision with that image (everything else copied from the
+   current one, by `.github/scripts/render-task-definition.sh`), updates the
+   service and waits for it to settle. The service's circuit breaker rolls a
+   failing deployment back, and the job fails.
+3. **prod** does the same with the *same image bytes*, but only after a reviewer
+   approves the `prod` environment.
+
+Terraform and CI never fight over the image: the service ignores changes to
+`task_definition`, so `apply` does not revert a deploy.
+
+One-time setup, by a person (the workflow cannot do this for you):
+
+- Apply `bootstrap` with `github_repository` set. It now also creates
+  `ecs-platform-deploy-dev` and `-prod`. Each trusts exactly one GitHub
+  environment (`repo:<owner>/<repo>:environment:<name>`, no wildcard) and can
+  push to that environment's ECR repository, register task definitions, update
+  that environment's service and pass its two task roles to ECS. It cannot
+  change infrastructure. See `terraform output deploy_role_arns`.
+- Create the GitHub environments `dev` and `prod`; on `prod`, add **required
+  reviewers**. That is the manual approval, and it is also what gates the AWS
+  credential, because the prod role only trusts jobs that declare that
+  environment.
+- In each environment set the variables `AWS_ROLE_ARN` (that environment's
+  deploy role), `AWS_REGION`, and optionally `PROJECT` (default `ecs-platform`).
+- Apply `envs/dev` (and `envs/prod`) once so the repository, cluster and service
+  exist.
+
+If you keep the application in another repository, copy the workflow and the
+composite action there and set `github_repository` in `bootstrap` to that
+repository; the role's trust is per repository.
+
+---
+
 ## What this deliberately does not do
 
 Worth saying, since the gap between what a repository claims and what it contains
 is the thing that makes the rest of it hard to trust:
 
-- **No HTTPS.** The listener is HTTP on port 80. TLS needs a domain and an ACM
-  certificate, and neither should be invented in a public example. `values` for a
-  443 listener are a small addition once a real hostname exists.
+- **No HTTPS until you give it a name.** With no `domain_name` or
+  `certificate_arn` the listener is HTTP on port 80, because TLS needs a real
+  hostname and none should be invented in a public example. See
+  [HTTPS](#https) to turn it on.
 - **No multi-account structure.** One account, one environment directory. A real
   org separates dev and prod into accounts and assumes across.
 - **No remote-state consumers.** A second environment would copy `envs/dev`; at
@@ -251,9 +383,10 @@ is the thing that makes the rest of it hard to trust:
 - **No autoscaling on the service.** The ASG scales hosts through the capacity
   provider; the ECS service itself sits at a fixed `desired_count`. Application
   autoscaling on ALB request count per target is the obvious next thing.
-- **No deploy pipeline.** CI validates and plans; it never applies. Registering
-  the new task revision and updating the service is left to whatever ships the
-  application.
+- **No infrastructure pipeline.** CI validates and plans; it never applies. The
+  deploy workflow only swaps the image (see
+  [Deploying the application](#deploying-the-application)). It has not been run
+  against a real account.
 
 ---
 

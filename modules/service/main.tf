@@ -1,6 +1,16 @@
 data "aws_region" "current" {}
 data "aws_caller_identity" "current" {}
 
+locals {
+  # HTTPS is on when there is a certificate to serve: one passed in, or one this
+  # module requests from ACM for domain_name.
+  request_certificate = var.domain_name != null && var.certificate_arn == null
+  https_enabled       = var.certificate_arn != null || var.domain_name != null
+  certificate_arn     = var.certificate_arn != null ? var.certificate_arn : try(aws_acm_certificate_validation.this[0].certificate_arn, null)
+  # Only create DNS records when a hosted zone was supplied.
+  create_dns = var.domain_name != null && var.route53_zone_id != null
+}
+
 resource "aws_ecr_repository" "this" {
   name                 = var.name
   image_tag_mutability = "MUTABLE"
@@ -75,6 +85,17 @@ resource "aws_vpc_security_group_ingress_rule" "alb_http" {
   cidr_ipv4         = "0.0.0.0/0"
 }
 
+resource "aws_vpc_security_group_ingress_rule" "alb_https" {
+  count = local.https_enabled ? 1 : 0
+
+  security_group_id = aws_security_group.alb.id
+  description       = "HTTPS from the internet"
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
+  cidr_ipv4         = "0.0.0.0/0"
+}
+
 resource "aws_vpc_security_group_egress_rule" "alb_to_tasks" {
   security_group_id            = aws_security_group.alb.id
   description                  = "Reach tasks on the ECS ephemeral port range"
@@ -105,6 +126,7 @@ resource "aws_lb" "this" {
   security_groups    = [aws_security_group.alb.id]
 
   drop_invalid_header_fields = true
+  enable_deletion_protection = var.deletion_protection
   idle_timeout               = 60
 
   tags = var.tags
@@ -139,10 +161,39 @@ resource "aws_lb_target_group" "this" {
   }
 }
 
+# Port 80 forwards to the tasks until HTTPS is on, then only redirects to it.
 resource "aws_lb_listener" "http" {
   load_balancer_arn = aws_lb.this.arn
   port              = 80
   protocol          = "HTTP"
+
+  default_action {
+    type             = local.https_enabled ? "redirect" : "forward"
+    target_group_arn = local.https_enabled ? null : aws_lb_target_group.this.arn
+
+    dynamic "redirect" {
+      for_each = local.https_enabled ? [1] : []
+
+      content {
+        port        = "443"
+        protocol    = "HTTPS"
+        status_code = "HTTP_301"
+      }
+    }
+  }
+
+  tags = var.tags
+}
+
+resource "aws_lb_listener" "https" {
+  count = local.https_enabled ? 1 : 0
+
+  load_balancer_arn = aws_lb.this.arn
+  port              = 443
+  protocol          = "HTTPS"
+  certificate_arn   = local.certificate_arn
+  # TLS 1.3 with a 1.2 fallback; drops TLS 1.0/1.1 and weak ciphers.
+  ssl_policy = var.ssl_policy
 
   default_action {
     type             = "forward"
@@ -150,6 +201,66 @@ resource "aws_lb_listener" "http" {
   }
 
   tags = var.tags
+}
+
+# ---------------------------------------------------------------------------
+# Certificate and DNS (optional)
+# ---------------------------------------------------------------------------
+
+# Requested only when a domain is given without a ready-made certificate.
+resource "aws_acm_certificate" "this" {
+  count = local.request_certificate ? 1 : 0
+
+  domain_name       = var.domain_name
+  validation_method = "DNS"
+
+  tags = var.tags
+
+  lifecycle {
+    create_before_destroy = true
+
+    precondition {
+      condition     = var.route53_zone_id != null
+      error_message = "domain_name without certificate_arn needs route53_zone_id so the certificate can be validated by DNS. Otherwise create the certificate yourself and pass certificate_arn."
+    }
+  }
+}
+
+# One name, no extra SANs, so exactly one validation record. Using count rather
+# than for_each keeps the instance address static; the record's name, type and
+# value are only known after the certificate exists.
+resource "aws_route53_record" "validation" {
+  count = local.request_certificate && local.create_dns ? 1 : 0
+
+  zone_id         = var.route53_zone_id
+  name            = tolist(aws_acm_certificate.this[0].domain_validation_options)[0].resource_record_name
+  type            = tolist(aws_acm_certificate.this[0].domain_validation_options)[0].resource_record_type
+  records         = [tolist(aws_acm_certificate.this[0].domain_validation_options)[0].resource_record_value]
+  ttl             = 60
+  allow_overwrite = true
+}
+
+resource "aws_acm_certificate_validation" "this" {
+  count = local.request_certificate && local.create_dns ? 1 : 0
+
+  certificate_arn         = aws_acm_certificate.this[0].arn
+  validation_record_fqdns = [aws_route53_record.validation[0].fqdn]
+}
+
+# Alias to the load balancer. Skipped without a hosted zone: point DNS at
+# alb_dns_name yourself.
+resource "aws_route53_record" "alias" {
+  count = local.create_dns ? 1 : 0
+
+  zone_id = var.route53_zone_id
+  name    = var.domain_name
+  type    = "A"
+
+  alias {
+    name                   = aws_lb.this.dns_name
+    zone_id                = aws_lb.this.zone_id
+    evaluate_target_health = true
+  }
 }
 
 # ---------------------------------------------------------------------------
@@ -175,6 +286,14 @@ data "aws_iam_policy_document" "task_assume" {
   }
 }
 
+locals {
+  secret_resource_arns = distinct([
+    for v in values(var.secrets) : join(":", slice(split(":", v), 0, min(7, length(split(":", v)))))
+  ])
+  secrets_manager_arns = [for a in local.secret_resource_arns : a if startswith(a, "arn:aws:secretsmanager:")]
+  ssm_parameter_arns   = [for a in local.secret_resource_arns : a if startswith(a, "arn:aws:ssm:")]
+}
+
 # AWS publishes AmazonECSTaskExecutionRolePolicy for this, but it grants ecr:*
 # read on every repository in the account and logs write on every group. This is
 # the same set of actions scoped to the one repository and the one log group.
@@ -198,6 +317,31 @@ data "aws_iam_policy_document" "execution" {
     ]
 
     resources = [aws_ecr_repository.this.arn]
+  }
+
+  # Only present when the service has secrets. The `:json_key::` suffix ECS uses
+  # to pick a key is not part of the resource ARN, so it is cut off (a Secrets
+  # Manager ARN has 7 colon-separated parts before it).
+  dynamic "statement" {
+    for_each = length(local.secrets_manager_arns) > 0 ? [1] : []
+
+    content {
+      sid       = "ReadSecretsManagerSecrets"
+      effect    = "Allow"
+      actions   = ["secretsmanager:GetSecretValue"]
+      resources = local.secrets_manager_arns
+    }
+  }
+
+  dynamic "statement" {
+    for_each = length(local.ssm_parameter_arns) > 0 ? [1] : []
+
+    content {
+      sid       = "ReadSsmParameters"
+      effect    = "Allow"
+      actions   = ["ssm:GetParameters"]
+      resources = local.ssm_parameter_arns
+    }
   }
 
   statement {
@@ -272,6 +416,10 @@ resource "aws_ecs_task_definition" "this" {
         for k, v in var.environment : { name = k, value = v }
       ]
 
+      secrets = [
+        for k, v in var.secrets : { name = k, valueFrom = v }
+      ]
+
       logConfiguration = {
         logDriver = "awslogs"
         options = {
@@ -338,7 +486,7 @@ resource "aws_ecs_service" "this" {
 
   # The listener must exist before the service registers targets, and the target
   # group is only usable once attached to the load balancer.
-  depends_on = [aws_lb_listener.http]
+  depends_on = [aws_lb_listener.http, aws_lb_listener.https]
 
   lifecycle {
     # The CI pipeline deploys by registering a new task definition revision.

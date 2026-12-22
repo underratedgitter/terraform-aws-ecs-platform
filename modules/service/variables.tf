@@ -28,6 +28,36 @@ variable "instance_security_group_id" {
   type        = string
 }
 
+variable "certificate_arn" {
+  description = "ARN of an existing ACM certificate (in this region) for the HTTPS listener. Setting it turns HTTPS on and makes port 80 redirect to 443."
+  type        = string
+  default     = null
+}
+
+variable "domain_name" {
+  description = "Hostname the service is served on. Without certificate_arn, this module requests an ACM certificate for it and validates it by DNS, which needs route53_zone_id. With route53_zone_id it also creates the alias record."
+  type        = string
+  default     = null
+}
+
+variable "route53_zone_id" {
+  description = "Route 53 hosted zone that holds domain_name. Optional: leave null to manage DNS elsewhere."
+  type        = string
+  default     = null
+}
+
+variable "ssl_policy" {
+  description = "TLS policy for the HTTPS listener."
+  type        = string
+  default     = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+}
+
+variable "deletion_protection" {
+  description = "Protect the load balancer from deletion. `terraform destroy` fails until it is switched off, which is what production wants."
+  type        = bool
+  default     = false
+}
+
 variable "container_port" {
   description = "Port the application listens on inside the container."
   type        = number
@@ -74,6 +104,26 @@ variable "environment" {
   description = "Plain environment variables for the container. Anything secret belongs in Secrets Manager or SSM Parameter Store, referenced through `secrets` instead."
   type        = map(string)
   default     = {}
+}
+
+variable "secrets" {
+  description = <<-EOT
+    Secrets injected into the container as environment variables, as
+    { ENV_NAME = value_from }. `value_from` is a Secrets Manager ARN, optionally
+    followed by `:json_key::` to pick one key of a JSON secret, or an SSM
+    Parameter Store ARN. ECS reads them at task start using the execution role,
+    which gets read access to exactly these and nothing else.
+  EOT
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition = alltrue([
+      for v in values(var.secrets) :
+      startswith(v, "arn:aws:secretsmanager:") || startswith(v, "arn:aws:ssm:")
+    ])
+    error_message = "Every secret must be a Secrets Manager or SSM Parameter Store ARN."
+  }
 }
 
 variable "enable_alarms" {

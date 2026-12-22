@@ -35,11 +35,27 @@ jobs:
       - name: Validate every configuration
         run: |
           set -euo pipefail
-          for dir in bootstrap envs/dev modules/*/; do
+          for dir in bootstrap envs/dev envs/prod modules/*/; do
             echo "::group::$dir"
             terraform -chdir="$dir" init -backend=false -input=false -no-color
             terraform -chdir="$dir" validate -no-color
             echo "::endgroup::"
+          done
+
+      - name: Test the deploy scripts
+        run: .github/scripts/test-render-task-definition.sh
+
+      # `terraform test` against a mocked AWS provider: no credentials, nothing
+      # is created. Reuses the init from the validate step.
+      - name: Test modules and environments
+        run: |
+          set -euo pipefail
+          for dir in bootstrap modules/*/ envs/*/; do
+            if [ -d "$dir/tests" ]; then
+              echo "::group::$dir"
+              terraform -chdir="$dir" test -no-color
+              echo "::endgroup::"
+            fi
           done
 
       - uses: terraform-linters/setup-tflint@v6
