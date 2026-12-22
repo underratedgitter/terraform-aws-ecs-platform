@@ -3,7 +3,7 @@
 Terraform that provisions a working AWS environment for a containerised web
 service: network, container hosts, load balancer, registry, logs and alarms.
 The platform is three modules wired together by one environment directory,
-the environment's state lives in S3 with DynamoDB locking, and CI validates
+the environment's state lives in S3 with S3 and DynamoDB locking, and CI validates
 every configuration and plans the dev environment on pull requests without
 holding a single long-lived AWS key.
 
@@ -179,6 +179,24 @@ a new task revision.
 
 Do not set `desired_count = 0` to get around this: the service ignores changes to
 `desired_count`, so raising it later would not take effect.
+
+### State locking
+
+Both environments lock twice: with an S3 object next to the state
+(`use_lockfile = true` in `envs/*/backend.tf`) and with the DynamoDB table named
+in `backend.hcl`. Terraform has deprecated the DynamoDB lock; taking both for one
+release means an older checkout, which only knows the table, cannot run beside a
+newer one. After pulling this change, run
+`terraform init -reconfigure -backend-config=backend.hcl` once in each environment.
+
+The follow-up, once every checkout and CI run uses `use_lockfile`:
+
+1. Remove `dynamodb_table` from `backend.hcl` (and its example), from the plan job
+   in `.github/workflows/terraform.yml` and from `backend_block` in `bootstrap`;
+   run `terraform init -reconfigure` again.
+2. In `bootstrap`, remove the `aws_dynamodb_table.locks` resource (it has
+   `prevent_destroy`), the `lock_table` output and the `dynamodb:*` statement of the
+   CI role, then apply.
 
 ### Tearing it down
 
