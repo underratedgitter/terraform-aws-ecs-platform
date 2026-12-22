@@ -80,6 +80,13 @@ scoped to this repository ARN and this log group ARN. `ecr:GetAuthorizationToken
 stays on `*` because it is account-level and cannot be scoped — that one is worth
 knowing rather than pretending away.
 
+**Read-only container, no Linux capabilities.** The root filesystem is read-only
+with a 64 MiB in-memory `/tmp`, and every capability is dropped, so code running
+in a compromised container cannot change the image's files or use root's kernel
+privileges. An image that writes elsewhere needs the path in the service module's
+`tmpfs_mounts`; one that starts as root and switches user needs `SETUID` and
+`SETGID` in `linux_capabilities`.
+
 **Task role separate from execution role, and empty.** The execution role belongs
 to the ECS agent — it pulls the image and creates log streams. The task role
 belongs to the application. The app calls no AWS API today, so its role has no

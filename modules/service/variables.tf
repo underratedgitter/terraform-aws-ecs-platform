@@ -88,6 +88,33 @@ variable "task_memory" {
   default     = 256
 }
 
+variable "tmpfs_mounts" {
+  description = "Writable in-memory paths, as { absolute_path = size_in_mib }. The rest of the container's filesystem is read-only. What is written there counts against task_memory."
+  type        = map(number)
+  default     = { "/tmp" = 64 }
+
+  validation {
+    condition     = alltrue([for path in keys(var.tmpfs_mounts) : can(regex("^/.", path))])
+    error_message = "Every tmpfs mount must be an absolute path below /."
+  }
+
+  validation {
+    condition     = alltrue([for size in values(var.tmpfs_mounts) : size >= 1 && floor(size) == size])
+    error_message = "Every tmpfs size must be a whole number of MiB, at least 1."
+  }
+}
+
+variable "linux_capabilities" {
+  description = "Linux capabilities to give back after dropping all of them, for example [\"SETUID\", \"SETGID\"] for an image that starts as root and switches user."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = !contains(var.linux_capabilities, "ALL")
+    error_message = "List the capabilities the container needs instead of ALL."
+  }
+}
+
 variable "health_check_path" {
   description = "Path the load balancer polls to decide whether a task is in service."
   type        = string
