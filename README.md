@@ -175,7 +175,9 @@ configuration reads the existing provider instead.
 Steps 3 and 4 are only needed on the first deploy, when the repository is empty.
 If you change `image_tag` in `terraform.tfvars`, push that tag rather than
 `latest`: after the first deploy it is only a bootstrap value, and a release is
-a new task revision.
+a new task revision. ECR tags are immutable, so each tag, `latest` included, can
+be pushed once: to replace a bootstrap image, push a new tag and set `image_tag`
+to it.
 
 Do not set `desired_count = 0` to get around this: the service ignores changes to
 `desired_count`, so raising it later would not take effect.
@@ -333,10 +335,11 @@ Repository variables it reads: `AWS_ROLE_ARN`, `AWS_REGION`, `TF_STATE_BUCKET`,
 1. On a push to `main` that touches `app/` (or by hand, with a different
    `context`), it builds `app/Dockerfile` and saves the image. No Dockerfile, no
    job: it skips with a notice.
-2. **dev** pushes the image to ECR tagged with the commit SHA, registers a new
-   task definition revision with that image (everything else copied from the
-   current one, by `.github/scripts/render-task-definition.sh`), updates the
-   service and waits for it to settle. The service's circuit breaker rolls a
+2. **dev** pushes the image to ECR tagged with the commit SHA, run ID and attempt,
+   registers a new task definition revision with that image's digest
+   (`repo@sha256:…`, everything else copied from the current one, by
+   `.github/scripts/render-task-definition.sh`), updates the service and waits
+   for it to settle. The service's circuit breaker rolls a
    failing deployment back, and the job fails.
 3. **prod** does the same with the *same image bytes*, but only after a reviewer
    approves the `prod` environment.

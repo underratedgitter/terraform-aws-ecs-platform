@@ -36,6 +36,8 @@ permissions:
 
 env:
   CONTEXT: ${{ inputs.context || 'app' }}
+  # Commit plus run and attempt: ECR tags are immutable, so a re-run needs a new one.
+  IMAGE_TAG: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
 
 jobs:
   build:
@@ -94,7 +96,7 @@ jobs:
           name: ${{ vars.PROJECT || 'ecs-platform' }}-dev
           image-archive: image.tar.gz
           local-image: app:${{ github.sha }}
-          tag: ${{ github.sha }}
+          tag: ${{ env.IMAGE_TAG }}
 
   prod:
     name: Deploy prod
@@ -122,4 +124,4 @@ jobs:
           name: ${{ vars.PROJECT || 'ecs-platform' }}-prod
           image-archive: image.tar.gz
           local-image: app:${{ github.sha }}
-          tag: ${{ github.sha }}
+          tag: ${{ env.IMAGE_TAG }}
