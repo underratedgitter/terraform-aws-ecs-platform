@@ -58,6 +58,23 @@ variable "deletion_protection" {
   default     = false
 }
 
+variable "enable_access_logs" {
+  description = "Store the load balancer's access logs in an S3 bucket this module creates."
+  type        = bool
+  default     = false
+}
+
+variable "access_log_retention_days" {
+  description = "Days to keep load balancer access logs before S3 expires them."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.access_log_retention_days >= 1 && floor(var.access_log_retention_days) == var.access_log_retention_days
+    error_message = "access_log_retention_days must be a whole number of at least 1."
+  }
+}
+
 variable "container_port" {
   description = "Port the application listens on inside the container."
   type        = number

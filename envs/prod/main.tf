@@ -101,6 +101,9 @@ module "service" {
   deletion_protection = true
   log_retention_days  = 90
 
+  enable_access_logs        = var.enable_access_logs
+  access_log_retention_days = 90
+
   container_port    = var.container_port
   image_tag         = var.image_tag
   desired_count     = var.desired_count
