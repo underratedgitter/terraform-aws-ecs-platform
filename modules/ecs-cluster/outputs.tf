@@ -22,7 +22,7 @@ output "capacity_provider_name" {
 }
 
 output "instance_security_group_id" {
-  description = "Security group attached to container hosts. The service module opens the ephemeral port range on it to the load balancer."
+  description = "Security group attached to container hosts. It has no ingress rules."
   value       = aws_security_group.instance.id
 }
 

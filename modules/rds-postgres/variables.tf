@@ -14,7 +14,7 @@ variable "subnet_ids" {
 }
 
 variable "allowed_security_group_ids" {
-  description = "Security groups allowed to connect on the database port, typically the container hosts'. Nothing else can reach the database."
+  description = "Security groups allowed to connect on the database port, typically the service's tasks'. Nothing else can reach the database."
   type        = list(string)
 }
 

@@ -98,24 +98,39 @@ resource "aws_vpc_security_group_ingress_rule" "alb_https" {
 
 resource "aws_vpc_security_group_egress_rule" "alb_to_tasks" {
   security_group_id            = aws_security_group.alb.id
-  description                  = "Reach tasks on the ECS ephemeral port range"
+  description                  = "Reach tasks on the container port"
   ip_protocol                  = "tcp"
-  from_port                    = 32768
-  to_port                      = 65535
-  referenced_security_group_id = var.instance_security_group_id
+  from_port                    = var.container_port
+  to_port                      = var.container_port
+  referenced_security_group_id = aws_security_group.tasks.id
 }
 
-# The only way in to a container host. Tasks use bridge networking with a dynamic
-# host port, so the range rather than a single port — and sourced from the load
-# balancer's security group, so nothing else on the internet can reach a task
-# even though the hosts sit in a public subnet.
+# Attached to each task's own network interface, so access is granted to this
+# service rather than to everything on the container hosts.
+resource "aws_security_group" "tasks" {
+  name        = "${var.name}-tasks"
+  description = "Tasks of ${var.name}"
+  vpc_id      = var.vpc_id
+
+  tags = merge(var.tags, { Name = "${var.name}-tasks" })
+}
+
+# The only way in to a task: sourced from the load balancer's security group, so
+# nothing else can reach it even when the tasks sit in a public subnet.
 resource "aws_vpc_security_group_ingress_rule" "tasks_from_alb" {
-  security_group_id            = var.instance_security_group_id
-  description                  = "Load balancer to tasks on the ephemeral port range"
+  security_group_id            = aws_security_group.tasks.id
+  description                  = "Load balancer to tasks on the container port"
   ip_protocol                  = "tcp"
-  from_port                    = 32768
-  to_port                      = 65535
+  from_port                    = var.container_port
+  to_port                      = var.container_port
   referenced_security_group_id = aws_security_group.alb.id
+}
+
+resource "aws_vpc_security_group_egress_rule" "tasks_all" {
+  security_group_id = aws_security_group.tasks.id
+  description       = "Databases, AWS APIs and anything else the application calls"
+  ip_protocol       = "-1"
+  cidr_ipv4         = "0.0.0.0/0"
 }
 
 # One gzip object per load balancer node every five minutes, each listing requests
@@ -254,11 +269,13 @@ resource "aws_lb" "this" {
 }
 
 resource "aws_lb_target_group" "this" {
-  name        = var.name
+  # Not var.name: target_type cannot change in place, and the replacement is
+  # created while the instance-type group still holds that name.
+  name        = "${var.name}-ip"
   port        = var.container_port
   protocol    = "HTTP"
   vpc_id      = var.vpc_id
-  target_type = "instance"
+  target_type = "ip"
 
   # 30s is the default and it means a deploy waits half a minute per task doing
   # nothing. These are containers on the same host, not cross-region calls.
@@ -509,7 +526,7 @@ resource "aws_iam_role" "task" {
 
 resource "aws_ecs_task_definition" "this" {
   family             = var.name
-  network_mode       = "bridge"
+  network_mode       = "awsvpc"
   execution_role_arn = aws_iam_role.execution.arn
   task_role_arn      = aws_iam_role.task.arn
 
@@ -526,10 +543,8 @@ resource "aws_ecs_task_definition" "this" {
       portMappings = [
         {
           containerPort = var.container_port
-          # 0 makes ECS assign a host port from the ephemeral range, so two
-          # copies of the task can run on one host during a rolling deploy.
-          hostPort = 0
-          protocol = "tcp"
+          hostPort      = var.container_port # awsvpc: must match, the task has its own IP
+          protocol      = "tcp"
         }
       ]
 
@@ -599,8 +614,9 @@ resource "aws_ecs_service" "this" {
     base              = 0
   }
 
-  # 100/200 lets a replacement task start before the old one is drained, given
-  # the host has room. With one t3.micro and 256 MiB tasks, it does.
+  # 100/200 lets a replacement task start before the old one is drained. Each task
+  # needs a network interface of its own, so on hosts with none free the capacity
+  # provider has to add a host first.
   deployment_minimum_healthy_percent = 100
   deployment_maximum_percent         = 200
 
@@ -608,6 +624,11 @@ resource "aws_ecs_service" "this" {
   deployment_circuit_breaker {
     enable   = true
     rollback = true
+  }
+
+  network_configuration {
+    subnets         = var.task_subnet_ids
+    security_groups = [aws_security_group.tasks.id]
   }
 
   load_balancer {
@@ -629,6 +650,11 @@ resource "aws_ecs_service" "this" {
     # The CI pipeline deploys by registering a new task definition revision.
     # Terraform owns the shape of the service, not which build is live.
     ignore_changes = [task_definition, desired_count]
+
+    # A different target type needs a different network mode, which an update
+    # would miss because task_definition is ignored. Keyed on the ARN, so changing
+    # the target group in place (health checks, tags) leaves the service alone.
+    replace_triggered_by = [aws_lb_target_group.this.arn]
   }
 }
 

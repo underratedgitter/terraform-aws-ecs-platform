@@ -38,6 +38,11 @@ output "task_definition_family" {
   value       = aws_ecs_task_definition.this.family
 }
 
+output "task_security_group_id" {
+  description = "Security group on the tasks. Allow it on whatever the application connects to."
+  value       = aws_security_group.tasks.id
+}
+
 output "log_group_name" {
   description = "CloudWatch log group carrying container output."
   value       = aws_cloudwatch_log_group.this.name

@@ -14,7 +14,7 @@ variable "subnet_ids" {
 }
 
 variable "allowed_security_group_ids" {
-  description = "Security groups allowed to connect on the Redis port, typically the container hosts'. Nothing else can reach the cache."
+  description = "Security groups allowed to connect on the Redis port, typically the service's tasks'. Nothing else can reach the cache."
   type        = list(string)
 }
 

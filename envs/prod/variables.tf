@@ -87,13 +87,13 @@ variable "enable_access_logs" {
 }
 
 variable "enable_postgres" {
-  description = "Create an RDS PostgreSQL instance in the private subnets, reachable only from the container hosts. Credentials reach the container as DB_USER and DB_PASSWORD from Secrets Manager. Multi-AZ, deletion-protected, 14 days of backups."
+  description = "Create an RDS PostgreSQL instance in the private subnets, reachable only from the service's tasks. Credentials reach the container as DB_USER and DB_PASSWORD from Secrets Manager. Multi-AZ, deletion-protected, 14 days of backups."
   type        = bool
   default     = false
 }
 
 variable "enable_redis" {
-  description = "Create an ElastiCache Redis replication group in the private subnets, reachable only from the container hosts. The AUTH token reaches the container as REDIS_AUTH_TOKEN from Secrets Manager; connect over TLS (rediss://). Two nodes with automatic failover."
+  description = "Create an ElastiCache Redis replication group in the private subnets, reachable only from the service's tasks. The AUTH token reaches the container as REDIS_AUTH_TOKEN from Secrets Manager; connect over TLS (rediss://). Two nodes with automatic failover."
   type        = bool
   default     = false
 }
@@ -105,7 +105,7 @@ variable "alarm_email" {
 }
 
 variable "max_task_count" {
-  description = "Most tasks autoscaling will run. The cluster's ASG max_size must have host room for them (about 3 tasks of 512 MiB per t3.small)."
+  description = "Most tasks autoscaling will run. The cluster's ASG max_size must have host room for them (2 tasks per t3.small: each needs a network interface of its own)."
   type        = number
   default     = 6
 

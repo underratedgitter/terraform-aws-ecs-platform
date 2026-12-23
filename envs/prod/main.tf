@@ -41,7 +41,7 @@ module "postgres" {
   name                       = local.name
   vpc_id                     = module.network.vpc_id
   subnet_ids                 = module.network.private_subnet_ids
-  allowed_security_group_ids = [module.cluster.instance_security_group_id]
+  allowed_security_group_ids = [module.service.task_security_group_id]
 
   multi_az              = true
   deletion_protection   = true
@@ -55,7 +55,7 @@ module "redis" {
   name                       = local.name
   vpc_id                     = module.network.vpc_id
   subnet_ids                 = module.network.private_subnet_ids
-  allowed_security_group_ids = [module.cluster.instance_security_group_id]
+  allowed_security_group_ids = [module.service.task_security_group_id]
   num_cache_clusters         = 2
 }
 
@@ -89,10 +89,10 @@ module "service" {
   name              = local.name
   vpc_id            = module.network.vpc_id
   public_subnet_ids = module.network.public_subnet_ids
+  task_subnet_ids   = module.network.workload_subnet_ids
 
-  cluster_id                 = module.cluster.cluster_id
-  capacity_provider_name     = module.cluster.capacity_provider_name
-  instance_security_group_id = module.cluster.instance_security_group_id
+  cluster_id             = module.cluster.cluster_id
+  capacity_provider_name = module.cluster.capacity_provider_name
 
   domain_name     = var.domain_name
   route53_zone_id = var.route53_zone_id
@@ -121,7 +121,7 @@ module "service" {
   alarm_email = var.alarm_email
 
   # Hold at least desired_count tasks and add up to the maximum under load. The
-  # cluster's ASG (max 4 hosts) has room for roughly 3 tasks of this size per host.
+  # cluster's ASG (max 4 hosts) has room for 2 tasks per t3.small, one per spare network interface.
   autoscaling = {
     min_capacity = var.desired_count
     max_capacity = var.max_task_count

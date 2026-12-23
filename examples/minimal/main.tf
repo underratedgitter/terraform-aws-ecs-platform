@@ -47,10 +47,10 @@ module "service" {
   name              = local.name
   vpc_id            = module.network.vpc_id
   public_subnet_ids = module.network.public_subnet_ids
+  task_subnet_ids   = module.network.workload_subnet_ids
 
-  cluster_id                 = module.cluster.cluster_id
-  capacity_provider_name     = module.cluster.capacity_provider_name
-  instance_security_group_id = module.cluster.instance_security_group_id
+  cluster_id             = module.cluster.cluster_id
+  capacity_provider_name = module.cluster.capacity_provider_name
 }
 
 output "url" {

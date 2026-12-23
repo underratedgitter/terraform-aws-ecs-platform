@@ -35,7 +35,7 @@ module "postgres" {
   name                       = local.name
   vpc_id                     = module.network.vpc_id
   subnet_ids                 = module.network.private_subnet_ids
-  allowed_security_group_ids = [module.cluster.instance_security_group_id]
+  allowed_security_group_ids = [module.service.task_security_group_id]
 
   # Dev data is disposable: no final snapshot, so `terraform destroy` leaves nothing billing.
   skip_final_snapshot   = true
@@ -49,7 +49,7 @@ module "redis" {
   name                       = local.name
   vpc_id                     = module.network.vpc_id
   subnet_ids                 = module.network.private_subnet_ids
-  allowed_security_group_ids = [module.cluster.instance_security_group_id]
+  allowed_security_group_ids = [module.service.task_security_group_id]
   secret_recovery_days       = 0
 }
 
@@ -83,10 +83,10 @@ module "service" {
   name              = local.name
   vpc_id            = module.network.vpc_id
   public_subnet_ids = module.network.public_subnet_ids
+  task_subnet_ids   = module.network.workload_subnet_ids
 
-  cluster_id                 = module.cluster.cluster_id
-  capacity_provider_name     = module.cluster.capacity_provider_name
-  instance_security_group_id = module.cluster.instance_security_group_id
+  cluster_id             = module.cluster.cluster_id
+  capacity_provider_name = module.cluster.capacity_provider_name
 
   domain_name     = var.domain_name
   route53_zone_id = var.route53_zone_id

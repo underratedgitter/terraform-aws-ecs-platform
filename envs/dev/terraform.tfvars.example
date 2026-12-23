@@ -5,8 +5,8 @@ environment = "dev"
 region      = "ap-south-1"
 
 # A NAT gateway is roughly $32/month and is not in the free tier. Off means the
-# container hosts run in public subnets, reachable only from the load balancer's
-# security group. Turn it on for anything that matters.
+# container hosts run in public subnets with no ingress allowed, and the application
+# itself has no outbound internet access. Turn it on for anything that matters.
 enable_nat_gateway = false
 
 # HTTPS (optional). With a Route 53 zone the certificate, its DNS validation and

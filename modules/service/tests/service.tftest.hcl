@@ -49,12 +49,58 @@ mock_provider "aws" {
 }
 
 variables {
-  name                       = "test"
-  vpc_id                     = "vpc-0123456789abcdef0"
-  public_subnet_ids          = ["subnet-aaaaaaaa", "subnet-bbbbbbbb"]
-  cluster_id                 = "arn:aws:ecs:ap-south-1:123456789012:cluster/test"
-  capacity_provider_name     = "test"
-  instance_security_group_id = "sg-0123456789abcdef0"
+  name                   = "test"
+  vpc_id                 = "vpc-0123456789abcdef0"
+  public_subnet_ids      = ["subnet-aaaaaaaa", "subnet-bbbbbbbb"]
+  cluster_id             = "arn:aws:ecs:ap-south-1:123456789012:cluster/test"
+  capacity_provider_name = "test"
+  task_subnet_ids        = ["subnet-cccccccc", "subnet-dddddddd"]
+}
+
+run "each_task_has_its_own_network_interface" {
+  command = apply
+
+  assert {
+    condition     = aws_ecs_task_definition.this.network_mode == "awsvpc" && aws_lb_target_group.this.target_type == "ip"
+    error_message = "awsvpc tasks are registered with the load balancer by IP"
+  }
+  assert {
+    condition     = one(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].portMappings).hostPort == var.container_port
+    error_message = "awsvpc needs the host port to equal the container port"
+  }
+  assert {
+    condition = (
+      one(aws_ecs_service.this.network_configuration).subnets == toset(var.task_subnet_ids) &&
+      one(aws_ecs_service.this.network_configuration).security_groups == toset([output.task_security_group_id])
+    )
+    error_message = "tasks must run in task_subnet_ids behind their own security group"
+  }
+}
+
+run "only_the_load_balancer_reaches_the_tasks" {
+  command = apply
+
+  variables {
+    container_port = 8080
+  }
+
+  assert {
+    condition = (
+      aws_vpc_security_group_ingress_rule.tasks_from_alb.security_group_id == output.task_security_group_id &&
+      aws_vpc_security_group_ingress_rule.tasks_from_alb.referenced_security_group_id == aws_security_group.alb.id &&
+      aws_vpc_security_group_ingress_rule.tasks_from_alb.from_port == 8080 &&
+      aws_vpc_security_group_ingress_rule.tasks_from_alb.to_port == 8080
+    )
+    error_message = "tasks accept the container port from the load balancer and nothing else"
+  }
+  assert {
+    condition = (
+      aws_vpc_security_group_egress_rule.alb_to_tasks.referenced_security_group_id == output.task_security_group_id &&
+      aws_vpc_security_group_egress_rule.alb_to_tasks.from_port == 8080 &&
+      aws_vpc_security_group_egress_rule.alb_to_tasks.to_port == 8080
+    )
+    error_message = "the load balancer may only call the tasks on the container port"
+  }
 }
 
 run "http_only_by_default" {

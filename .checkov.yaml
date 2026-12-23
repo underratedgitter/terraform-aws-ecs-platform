@@ -42,7 +42,7 @@ skip-check:
 
   # --- Not applicable or not worth it here ---
   - CKV_AWS_26 # SNS encryption: CloudWatch alarms cannot publish to a topic using the AWS-managed key
-  - CKV_AWS_341 # IMDS hop limit 2: required for containers on a bridge network (IMDSv2 is still enforced)
+  - CKV_AWS_341 # IMDS hop limit 2: leaves room for containers on a bridge network, though the service module uses awsvpc (IMDSv2 is still enforced)
   - CKV_AWS_161 # RDS IAM auth: the app uses the Secrets Manager credential
   - CKV2_AWS_57 # Secrets Manager rotation: no rotation lambda is shipped (see README)
   - CKV_AWS_144 # State bucket cross-region replication
