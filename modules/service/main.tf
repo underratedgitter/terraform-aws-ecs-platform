@@ -13,7 +13,7 @@ locals {
 
 resource "aws_ecr_repository" "this" {
   name                 = var.name
-  image_tag_mutability = "MUTABLE"
+  image_tag_mutability = "IMMUTABLE"
 
   image_scanning_configuration {
     scan_on_push = true
@@ -456,9 +456,25 @@ resource "aws_ecs_task_definition" "this" {
 
       linuxParameters = {
         initProcessEnabled = true # reap zombies; without it PID 1 ignores SIGTERM
+
+        capabilities = {
+          drop = ["ALL"]
+          add  = var.linux_capabilities
+        }
+
+        # In memory, so it counts against the task's memory limit and is gone
+        # when the task stops.
+        tmpfs = [
+          for path, size in var.tmpfs_mounts : {
+            containerPath = path
+            size          = size
+            mountOptions  = ["rw", "nosuid", "nodev", "noexec", "mode=1777"]
+          }
+        ]
       }
 
-      readonlyRootFilesystem = false
+      # Writes go to the tmpfs mounts above; anything else fails.
+      readonlyRootFilesystem = true
     }
   ])
 

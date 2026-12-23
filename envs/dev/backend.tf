@@ -8,5 +8,9 @@ terraform {
   backend "s3" {
     key     = "envs/dev/terraform.tfstate"
     encrypt = true
+
+    # Lock with an object next to the state. backend.hcl still names the DynamoDB
+    # table, so both locks are taken until that table is retired (see README).
+    use_lockfile = true
   }
 }

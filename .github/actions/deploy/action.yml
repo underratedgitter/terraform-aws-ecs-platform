@@ -18,20 +18,20 @@ inputs:
     description: Name:tag the archive was built as.
     required: true
   tag:
-    description: Tag to push, normally the commit SHA.
+    description: Tag to push. Must be new to the repository, whose tags are immutable.
     required: true
 
 runs:
   using: composite
   steps:
-    - uses: aws-actions/configure-aws-credentials@v6
+    - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
       with:
         role-to-assume: ${{ inputs.role-arn }}
         aws-region: ${{ inputs.region }}
         role-session-name: gha-deploy-${{ github.run_id }}
 
     - id: ecr
-      uses: aws-actions/amazon-ecr-login@v2
+      uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
 
     - name: Push image
       id: push
@@ -45,10 +45,14 @@ runs:
       run: |
         set -euo pipefail
         docker load --input "$ARCHIVE"
-        image="${REGISTRY}/${NAME}:${TAG}"
-        docker tag "$LOCAL_IMAGE" "$image"
-        docker push "$image"
-        echo "image=${image}" >> "$GITHUB_OUTPUT"
+        repository="${REGISTRY}/${NAME}"
+        docker tag "$LOCAL_IMAGE" "${repository}:${TAG}"
+        # Deploy the digest, not the tag, so tasks run exactly this image. It comes
+        # from the push itself: the local RepoDigests can differ from what the
+        # registry stored when the image was built from a multi-platform base.
+        digest="$(docker push "${repository}:${TAG}" | tee /dev/stderr \
+          | sed -n 's/^.*: digest: \(sha256:[0-9a-f]\{64\}\) size: .*$/\1/p')"
+        echo "image=${repository}@${digest:?docker push reported no digest}" >> "$GITHUB_OUTPUT"
 
     - name: Register task definition and update service
       shell: bash
