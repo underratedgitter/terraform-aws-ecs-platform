@@ -258,6 +258,82 @@ run "secrets_are_injected_and_the_execution_role_can_read_only_those" {
   }
 }
 
+run "container_is_locked_down_by_default" {
+  command = apply
+
+  assert {
+    condition     = jsondecode(aws_ecs_task_definition.this.container_definitions)[0].readonlyRootFilesystem == true
+    error_message = "the root filesystem must be read-only"
+  }
+  assert {
+    condition = (
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].linuxParameters.capabilities.drop == ["ALL"] &&
+      length(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].linuxParameters.capabilities.add) == 0
+    )
+    error_message = "every Linux capability must be dropped and none added back"
+  }
+  assert {
+    condition = (
+      [for t in jsondecode(aws_ecs_task_definition.this.container_definitions)[0].linuxParameters.tmpfs : t.containerPath] == ["/tmp"] &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].linuxParameters.tmpfs[0].size == 64
+    )
+    error_message = "/tmp must stay writable, in memory, with a size limit"
+  }
+}
+
+run "writable_paths_and_capabilities_can_be_set" {
+  command = apply
+
+  variables {
+    tmpfs_mounts       = { "/tmp" = 16, "/var/cache/nginx" = 32 }
+    linux_capabilities = ["NET_BIND_SERVICE"]
+  }
+
+  assert {
+    condition = {
+      for t in jsondecode(aws_ecs_task_definition.this.container_definitions)[0].linuxParameters.tmpfs : t.containerPath => t.size
+    } == { "/tmp" = 16, "/var/cache/nginx" = 32 }
+    error_message = "every tmpfs mount must reach the container definition"
+  }
+  assert {
+    condition = (
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].linuxParameters.capabilities.add == ["NET_BIND_SERVICE"] &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].linuxParameters.capabilities.drop == ["ALL"]
+    )
+    error_message = "a capability is added back on top of dropping all"
+  }
+}
+
+run "tmpfs_paths_must_be_absolute" {
+  command = plan
+
+  variables {
+    tmpfs_mounts = { "tmp" = 64 }
+  }
+
+  expect_failures = [var.tmpfs_mounts]
+}
+
+run "tmpfs_sizes_must_be_whole_mebibytes" {
+  command = plan
+
+  variables {
+    tmpfs_mounts = { "/tmp" = 0 }
+  }
+
+  expect_failures = [var.tmpfs_mounts]
+}
+
+run "all_capabilities_cannot_be_added_back" {
+  command = plan
+
+  variables {
+    linux_capabilities = ["ALL"]
+  }
+
+  expect_failures = [var.linux_capabilities]
+}
+
 run "secret_must_be_an_arn" {
   command = plan
 
