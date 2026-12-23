@@ -65,7 +65,7 @@ variable "container_port" {
 }
 
 variable "image_tag" {
-  description = "Tag to deploy from the ECR repository this module creates."
+  description = "Tag to deploy from the ECR repository this module creates. Tags are immutable: each can be pushed once."
   type        = string
   default     = "latest"
 }

@@ -179,6 +179,15 @@ run "domain_with_own_certificate_and_no_zone_creates_no_dns" {
   }
 }
 
+run "image_tags_cannot_be_overwritten" {
+  command = apply
+
+  assert {
+    condition     = aws_ecr_repository.this.image_tag_mutability == "IMMUTABLE"
+    error_message = "a pushed tag must keep naming the same image"
+  }
+}
+
 run "load_balancer_is_not_deletion_protected_by_default" {
   command = apply
 

@@ -18,7 +18,7 @@ inputs:
     description: Name:tag the archive was built as.
     required: true
   tag:
-    description: Tag to push, normally the commit SHA.
+    description: Tag to push. Must be new to the repository, whose tags are immutable.
     required: true
 
 runs:
@@ -45,10 +45,14 @@ runs:
       run: |
         set -euo pipefail
         docker load --input "$ARCHIVE"
-        image="${REGISTRY}/${NAME}:${TAG}"
-        docker tag "$LOCAL_IMAGE" "$image"
-        docker push "$image"
-        echo "image=${image}" >> "$GITHUB_OUTPUT"
+        repository="${REGISTRY}/${NAME}"
+        docker tag "$LOCAL_IMAGE" "${repository}:${TAG}"
+        # Deploy the digest, not the tag, so tasks run exactly this image. It comes
+        # from the push itself: the local RepoDigests can differ from what the
+        # registry stored when the image was built from a multi-platform base.
+        digest="$(docker push "${repository}:${TAG}" | tee /dev/stderr \
+          | sed -n 's/^.*: digest: \(sha256:[0-9a-f]\{64\}\) size: .*$/\1/p')"
+        echo "image=${repository}@${digest:?docker push reported no digest}" >> "$GITHUB_OUTPUT"
 
     - name: Register task definition and update service
       shell: bash
