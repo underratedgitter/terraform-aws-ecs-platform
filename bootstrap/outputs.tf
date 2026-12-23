@@ -26,6 +26,7 @@ output "backend_block" {
         bucket         = "${aws_s3_bucket.state.id}"
         key            = "envs/dev/terraform.tfstate"
         region         = "${var.region}"
+        use_lockfile   = true
         dynamodb_table = "${aws_dynamodb_table.locks.id}"
         encrypt        = true
       }

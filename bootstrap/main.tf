@@ -99,8 +99,9 @@ data "aws_iam_policy_document" "state_bucket" {
   }
 }
 
-# Terraform 1.10 can lock with an S3 object instead (`use_lockfile`), but the
-# required_version here is 1.5, and DynamoDB locking works on every version.
+# Deprecated by Terraform in favour of the S3 lock object (`use_lockfile`). The
+# backends take both locks for one release, so a checkout that only knows this
+# table still excludes one that uses S3. Removal steps are in the README.
 # On-demand billing keeps this inside the free tier at this volume.
 resource "aws_dynamodb_table" "locks" {
   name         = "${var.project}-tflocks"

@@ -20,6 +20,19 @@ mock_provider "aws" {
   }
 }
 
+run "backend_block_locks_with_s3_and_dynamodb" {
+  command = apply
+
+  assert {
+    condition     = strcontains(output.backend_block, "use_lockfile   = true")
+    error_message = "the generated backend must take the S3 lock"
+  }
+  assert {
+    condition     = strcontains(output.backend_block, "dynamodb_table = \"${output.lock_table}\"")
+    error_message = "the generated backend must keep the DynamoDB lock during the migration"
+  }
+}
+
 run "no_deploy_roles_without_a_repository" {
   command = apply
 
