@@ -13,6 +13,11 @@ output "alb_zone_id" {
   value       = aws_lb.this.zone_id
 }
 
+output "access_logs_bucket" {
+  description = "S3 bucket holding the load balancer's access logs, or null when they are off."
+  value       = one(aws_s3_bucket.alb_logs[*].id)
+}
+
 output "ecr_repository_url" {
   description = "Push builds here. This is what the CI pipeline needs."
   value       = aws_ecr_repository.this.repository_url
@@ -41,4 +46,9 @@ output "task_security_group_id" {
 output "log_group_name" {
   description = "CloudWatch log group carrying container output."
   value       = aws_cloudwatch_log_group.this.name
+}
+
+output "alarm_topic_arn" {
+  description = "SNS topic every alarm notifies, or null when alarms are off. Subscribe chat or paging endpoints to it."
+  value       = var.enable_alarms ? aws_sns_topic.alarms[0].arn : null
 }

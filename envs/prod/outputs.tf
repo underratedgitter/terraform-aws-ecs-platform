@@ -28,7 +28,17 @@ output "log_group_name" {
   value       = module.service.log_group_name
 }
 
+output "access_logs_bucket" {
+  description = "Where load balancer access logs land, or null when they are off."
+  value       = module.service.access_logs_bucket
+}
+
 output "vpc_id" {
   description = "VPC ID."
   value       = module.network.vpc_id
+}
+
+output "alarm_topic_arn" {
+  description = "SNS topic all alarms notify."
+  value       = module.service.alarm_topic_arn
 }

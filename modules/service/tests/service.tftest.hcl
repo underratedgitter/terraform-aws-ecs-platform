@@ -25,6 +25,9 @@ mock_provider "aws" {
       arn_suffix = "targetgroup/test/0123456789abcdef"
     }
   }
+  mock_resource "aws_sns_topic" {
+    defaults = { arn = "arn:aws:sns:ap-south-1:123456789012:test-alarms" }
+  }
   mock_resource "aws_iam_role" {
     defaults = { arn = "arn:aws:iam::123456789012:role/test" }
   }
@@ -256,6 +259,66 @@ run "deletion_protection_can_be_switched_on" {
   }
 }
 
+run "no_access_logs_by_default" {
+  command = apply
+
+  assert {
+    condition     = length(aws_s3_bucket.alb_logs) == 0 && length(aws_lb.this.access_logs) == 0 && output.access_logs_bucket == null
+    error_message = "access logs must be opt-in"
+  }
+}
+
+run "access_logs_go_to_a_private_expiring_bucket" {
+  command = apply
+
+  variables {
+    enable_access_logs        = true
+    access_log_retention_days = 45
+  }
+
+  assert {
+    condition     = one(aws_lb.this.access_logs).enabled && one(aws_lb.this.access_logs).bucket == output.access_logs_bucket
+    error_message = "the load balancer must log to the module's bucket"
+  }
+  assert {
+    condition     = one(aws_s3_bucket.alb_logs).bucket == "test-alb-logs-123456789012"
+    error_message = "the bucket name must carry the account ID"
+  }
+  assert {
+    condition = alltrue([
+      one(aws_s3_bucket_public_access_block.alb_logs).block_public_acls,
+      one(aws_s3_bucket_public_access_block.alb_logs).block_public_policy,
+      one(aws_s3_bucket_public_access_block.alb_logs).ignore_public_acls,
+      one(aws_s3_bucket_public_access_block.alb_logs).restrict_public_buckets,
+    ])
+    error_message = "client addresses are in these logs: the bucket must not be public"
+  }
+  assert {
+    condition     = one(one(one(aws_s3_bucket_lifecycle_configuration.alb_logs).rule).expiration).days == 45
+    error_message = "logs must expire after access_log_retention_days"
+  }
+  assert {
+    condition = (
+      one(one(data.aws_iam_policy_document.alb_logs).statement[0].principals).identifiers == toset(["logdelivery.elasticloadbalancing.amazonaws.com"]) &&
+      one(data.aws_iam_policy_document.alb_logs).statement[0].actions == toset(["s3:PutObject"]) &&
+      endswith(one(one(data.aws_iam_policy_document.alb_logs).statement[0].resources), "/AWSLogs/123456789012/*") &&
+      one(one(data.aws_iam_policy_document.alb_logs).statement[0].condition).values == tolist(["arn:aws:elasticloadbalancing:ap-south-1:123456789012:loadbalancer/*"])
+    )
+    error_message = "only this account's load balancers may write, and only under their own prefix"
+  }
+}
+
+run "access_log_retention_must_be_a_whole_day" {
+  command = plan
+
+  variables {
+    enable_access_logs        = true
+    access_log_retention_days = 0
+  }
+
+  expect_failures = [var.access_log_retention_days]
+}
+
 run "no_secrets_by_default" {
   command = apply
 
@@ -388,4 +451,110 @@ run "secret_must_be_an_arn" {
   }
 
   expect_failures = [var.secrets]
+}
+
+run "fixed_task_count_by_default" {
+  command = apply
+
+  assert {
+    condition     = length(aws_appautoscaling_target.service) == 0 && length(aws_appautoscaling_policy.cpu) == 0
+    error_message = "autoscaling is opt-in"
+  }
+}
+
+run "cpu_autoscaling" {
+  command = apply
+
+  variables {
+    autoscaling = { min_capacity = 2, max_capacity = 6 }
+  }
+
+  assert {
+    condition = (
+      aws_appautoscaling_target.service[0].min_capacity == 2 &&
+      aws_appautoscaling_target.service[0].max_capacity == 6 &&
+      aws_appautoscaling_target.service[0].scalable_dimension == "ecs:service:DesiredCount"
+    )
+    error_message = "the target must carry the requested bounds on the service's desired count"
+  }
+  assert {
+    condition     = aws_appautoscaling_policy.cpu[0].target_tracking_scaling_policy_configuration[0].target_value == 60
+    error_message = "CPU target defaults to 60%"
+  }
+  assert {
+    condition     = length(aws_appautoscaling_policy.requests) == 0
+    error_message = "no request-based policy unless asked for"
+  }
+}
+
+run "request_count_scaling_is_additive" {
+  command = apply
+
+  variables {
+    autoscaling = { min_capacity = 1, max_capacity = 4, cpu_target = 50, requests_per_target = 300 }
+  }
+
+  assert {
+    condition     = aws_appautoscaling_policy.cpu[0].target_tracking_scaling_policy_configuration[0].target_value == 50
+    error_message = "cpu_target is honoured"
+  }
+  assert {
+    condition     = aws_appautoscaling_policy.requests[0].target_tracking_scaling_policy_configuration[0].target_value == 300
+    error_message = "requests_per_target is honoured"
+  }
+}
+
+run "autoscaling_bounds_are_checked" {
+  command = plan
+
+  variables {
+    autoscaling = { min_capacity = 4, max_capacity = 2 }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
+run "alarms_notify_the_topic" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      length(aws_cloudwatch_metric_alarm.unhealthy_hosts[0].alarm_actions) == 1,
+      length(aws_cloudwatch_metric_alarm.error_rate[0].alarm_actions) == 1,
+      length(aws_cloudwatch_metric_alarm.cpu_high[0].alarm_actions) == 1,
+      length(aws_cloudwatch_metric_alarm.memory_high[0].alarm_actions) == 1,
+    ])
+    error_message = "every alarm must notify the SNS topic"
+  }
+  assert {
+    condition     = length(aws_sns_topic_subscription.email) == 0 && output.alarm_topic_arn != null
+    error_message = "no subscription without an address, but the topic exists for others to subscribe"
+  }
+}
+
+run "email_subscription" {
+  command = apply
+
+  variables {
+    alarm_email = "ops@example.com"
+  }
+
+  assert {
+    condition     = aws_sns_topic_subscription.email[0].protocol == "email" && aws_sns_topic_subscription.email[0].endpoint == "ops@example.com"
+    error_message = "the address must be subscribed over email"
+  }
+}
+
+run "alarms_off_means_no_topic" {
+  command = apply
+
+  variables {
+    enable_alarms = false
+    alarm_email   = "ops@example.com"
+  }
+
+  assert {
+    condition     = length(aws_sns_topic.alarms) == 0 && length(aws_sns_topic_subscription.email) == 0 && output.alarm_topic_arn == null
+    error_message = "turning alarms off removes the topic and any subscription"
+  }
 }

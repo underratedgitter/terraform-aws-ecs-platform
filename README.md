@@ -50,8 +50,8 @@ to a PaaS that hides all of the below.
 
 ## The decisions worth arguing about
 
-**No NAT gateway by default.** A NAT gateway is about $32/month before data
-processing — more than everything else here combined, and not in the free tier.
+**No NAT gateway by default.** A NAT gateway is about $41/month before data
+processing — more than everything else in dev combined, and not in the free tier.
 With `enable_nat_gateway = false` the container hosts run in the public subnets
 with a public IP, because a private subnet with no NAT cannot reach ECR or the
 ECS control plane and the instance simply never joins the cluster. They are not
@@ -122,18 +122,36 @@ running version back to whatever the tfvars said.
 
 ## Cost
 
-Sized to sit inside the 12-month AWS free tier. Numbers are `ap-south-1`,
-on-demand, as a sanity check rather than a quote.
+Monthly figures for `ap-south-1`, **on-demand, USD, 730 hours**, taken from the
+public AWS Price List API on 2026-12-14 (the `index.json` for AmazonEC2,
+AWSELB, AmazonRDS, AmazonElastiCache and AmazonCloudWatch in that region). They
+are what the resources cost once the free tier is gone, not a quote: data
+transfer, load balancer capacity units (LCUs), request volume and taxes are
+extra. Check the [AWS Pricing Calculator](https://calculator.aws/) before you
+rely on them.
 
-| | Free tier | After it lapses |
-|---|---|---|
-| EC2 `t3.micro` × 1 | 750 h/month | ~$7.50/month |
-| Application Load Balancer | 750 h/month + 15 LCU | ~$18/month |
-| EBS gp3 30 GiB | 30 GiB | ~$2.40/month |
-| ECR | 500 MB | $0.10/GB/month |
-| S3 state + DynamoDB locks | 5 GB S3 / 25 GB DynamoDB | pennies |
-| CloudWatch Logs + 2 alarms | 5 GB ingest, 10 alarms | $0.50/GB |
-| **NAT gateway** *(off by default)* | **not included** | **~$32/month + $0.045/GB** |
+| Line item | Unit price | dev | prod |
+|---|---|---:|---:|
+| EC2 `t3.micro` (dev, 1) / `t3.small` (prod, 2) | $0.0112 / $0.0224 per hour | 8.18 | 32.70 |
+| Application Load Balancer, hours only | $0.0239 per hour (+ $0.008 per LCU-hour) | 17.45 | 17.45 |
+| EBS gp3, 30 GiB per host | $0.0912 per GiB-month | 2.74 | 5.47 |
+| NAT gateway, hours only | $0.056 per hour (+ $0.056 per GB processed) | off | 40.88 |
+| CloudWatch alarms (4) | $0.10 per alarm-month; 10 free | 0.40 | 0.40 |
+| **Base total** | | **~28** | **~97** |
+| *Optional:* RDS PostgreSQL `db.t4g.micro`, 20 GiB gp3 | $0.021 per hour, $0.131 per GiB-month (Multi-AZ: $0.042, $0.262) | 17.95 | 35.90 |
+| *Optional:* ElastiCache Redis `cache.t4g.micro` | $0.020 per node-hour | 14.60 (1 node) | 29.20 (2 nodes) |
+| **With both optional stores** | | **~61** | **~162** |
+
+Not in the table, because they depend on use: CloudWatch Logs ingest
+($0.67/GB), Container Insights and VPC flow logs (prod), ECR storage, Secrets
+Manager (billed per secret), public IPv4 addresses (billed per hour; I did not
+check this rate), each extra `t3.small` host autoscaling adds ($16.35), and RDS
+backup storage beyond the size of the database.
+
+Free tier: in the first 12 months of an account, 750 hours a month of
+`t3.micro` and of ALB, 30 GiB of EBS and 10 alarms are free, which is why dev is
+close to $0 in that window. **The NAT gateway, RDS Multi-AZ, ElastiCache and prod
+are not covered.**
 
 `terraform destroy` in `envs/dev` removes everything except the state bucket,
 the lock table and the CI role, all of which live in `bootstrap`; the bucket and
@@ -253,12 +271,43 @@ range (`10.30.0.0/16`) and the name suffix `-prod`, so both can live in one acco
 | Load balancer deletion protection | off | **on** |
 | VPC flow logs, Container Insights | off | **on** |
 | Log retention | 14 days | 90 days |
+| Task autoscaling | off | **on** (2 to 6) |
+| Load balancer access logs in S3 | off | **on**, kept 90 days (`enable_access_logs`) |
 
 Set it up the same way as dev, from `envs/prod` with its own `backend.hcl` and
 `terraform.tfvars` (see `terraform.tfvars.example`). To tear it down, first set
 `deletion_protection = false` in `envs/prod/main.tf` and apply, then destroy.
+S3 refuses to delete a bucket that still holds access logs: if a destroy, or an
+apply with `enable_access_logs = false`, stops there, empty it and run it again.
 There is still one NAT gateway, not one per AZ: an AZ outage cuts outbound
 traffic, not inbound service. The plan-on-PR job covers dev only.
+
+---
+
+## Alarms and autoscaling
+
+Four alarms notify one SNS topic (`alarm_topic_arn`), on the way into alarm and
+back to OK:
+
+| Alarm | Fires when |
+|---|---|
+| `…-unhealthy-targets` | a target fails its health check for 2 minutes |
+| `…-5xx-rate` | more than 5% of requests are 5xx over 5 minutes |
+| `…-cpu-high` | average task CPU above 85% for 15 minutes |
+| `…-memory-high` | average task memory above 85% of its limit for 15 minutes |
+
+Set `alarm_email` to subscribe an address (AWS sends a confirmation link; nothing
+arrives until it is clicked). Without it the topic still exists for you to
+subscribe chat or paging endpoints. The topic is not KMS-encrypted on purpose:
+CloudWatch cannot publish to a topic encrypted with the AWS-managed SNS key.
+
+**Autoscaling** is off in dev and on in prod (`min` = `desired_count`, `max` =
+`max_task_count`, default 6). It is target tracking on average CPU (60%); a
+`requests_per_target` setting in the service module adds ALB requests per task.
+Scale-out cooldown is 1 minute, scale-in 5. Hosts follow tasks through the
+capacity provider, **but only up to the ASG's `max_size`** (4 in prod, 2 tasks
+per `t3.small`); past that, tasks sit pending and `cpu-high`
+is what tells you.
 
 ---
 
@@ -329,13 +378,19 @@ modules/
                       instance role. AMI resolved from SSM, not hardcoded.
   service/            ALB, target group, listener, ECR repository with a
                       lifecycle policy, log group, both IAM roles, task
-                      definition, service, and two CloudWatch alarms.
+                      definition, service, four CloudWatch alarms, the SNS topic
+                      they notify, and optional task autoscaling.
   rds-postgres/       Optional. RDS PostgreSQL in the private subnets, encrypted,
                       reachable only from the service's tasks; RDS keeps the
                       master password in Secrets Manager.
   elasticache-redis/  Optional. Redis replication group with TLS and an AUTH
                       token, reachable only from the service's tasks; the
                       token is stored in Secrets Manager.
+examples/
+  minimal/            Network, cluster and service with defaults: plain HTTP,
+                      no NAT, no database. Start here to copy a working shape.
+  complete/           HTTPS on your domain, NAT, Postgres, Redis, autoscaling
+                      and alarm email. Roughly envs/prod; check Cost first.
 envs/dev/             Wires the three modules together and sets the container's
                       NODE_ENV and PORT. Cheap: no NAT, one host, plain HTTP
                       unless you give it a domain.
@@ -346,22 +401,30 @@ envs/prod/            The same modules with production settings: see below.
 
 ## CI
 
-`.github/workflows/terraform.yml` runs on every push to `main` and every pull
-request that targets it.
+`.github/workflows/terraform.yml` runs on every push to `main` and on every pull
+request, whatever its base branch (so stacked PRs are checked too).
 
 - **fmt, validate, lint** — `terraform fmt -check -recursive` and
   `terraform validate` with `-backend=false`, so validation needs no AWS
-  credentials at all. Runs against `bootstrap`, `envs/dev` and each module
-  separately, because a module that is only ever validated through its caller
+  credentials at all. Runs against `bootstrap`, `envs/dev`, `envs/prod`, each
+  module and each example separately, because a module that is only ever validated through its caller
   stops being independently valid without anyone noticing. `terraform test`
-  runs each module's `tests/` against a mocked AWS provider (no credentials, no
-  resources). `tflint` runs recursively over the same tree.
+  runs the `tests/` of `bootstrap`, every module and every environment against a
+  mocked AWS provider (no credentials, no resources). `tflint` runs recursively over the same tree.
 - **Trivy config scan** — HIGH and CRITICAL misconfiguration check on the HCL,
   with `--exit-code 0` so it reports rather than blocks. Results are uploaded as
   SARIF so findings land in the Security tab rather than scrolling past in a log.
 - **deploy script test** — `.github/scripts/test-render-task-definition.sh`
   checks how a task definition is rewritten for a new image, against a recorded
   `describe-task-definition` response. Needs only bash and jq.
+- **Checkov** — policy checks on the HCL (`.checkov.yaml`, checkov 3.4.15,
+  offline: no Bridgecrew/Prisma account or key). Unlike Trivy this **blocks**.
+  Of 32 findings on first run none were hidden: each is skipped in
+  `.checkov.yaml` with a reason (optional in dev and on in prod, costs money,
+  customer-managed KMS keys, or not applicable). A new finding therefore fails
+  the PR until it is fixed or skipped with a reason. The skips are global by
+  check ID, so they also hide a future resource that should have met the check;
+  review that file when adding resources.
 - **plan on pull requests** — runs after `static` passes, assumes the OIDC role,
   plans `envs/dev`, and posts the output as a PR comment. Skips cleanly when
   `AWS_ROLE_ARN` or `TF_STATE_BUCKET` is not set, so a fork does not fail on a
@@ -428,9 +491,9 @@ is the thing that makes the rest of it hard to trust:
   org separates dev and prod into accounts and assumes across.
 - **No remote-state consumers.** A second environment would copy `envs/dev`; at
   more than two, this wants a proper layered structure or Terragrunt.
-- **No autoscaling on the service.** The ASG scales hosts through the capacity
-  provider; the ECS service itself sits at a fixed `desired_count`. Application
-  autoscaling on ALB request count per target is the obvious next thing.
+- **No scheduled or step scaling.** Autoscaling is target tracking on CPU and
+  optionally request count. No schedules, no scale-to-zero, and no alarm that
+  tasks are stuck pending for lack of host capacity.
 - **No infrastructure pipeline.** CI validates and plans; it never applies. The
   deploy workflow only swaps the image (see
   [Deploying the application](#deploying-the-application)). It has not been run

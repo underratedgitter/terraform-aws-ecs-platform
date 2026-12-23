@@ -133,6 +133,112 @@ resource "aws_vpc_security_group_egress_rule" "tasks_all" {
   cidr_ipv4         = "0.0.0.0/0"
 }
 
+# One gzip object per load balancer node every five minutes, each listing requests
+# with client address, latency and response code. Versioning is left off: these
+# are append-only logs with an expiry date.
+resource "aws_s3_bucket" "alb_logs" {
+  count = var.enable_access_logs ? 1 : 0
+
+  # Bucket names are global, so the account ID keeps this one unique.
+  bucket = "${var.name}-alb-logs-${data.aws_caller_identity.current.account_id}"
+
+  tags = var.tags
+}
+
+# SSE-S3 is the only server-side encryption load balancer log delivery supports.
+resource "aws_s3_bucket_server_side_encryption_configuration" "alb_logs" {
+  count = var.enable_access_logs ? 1 : 0
+
+  bucket = aws_s3_bucket.alb_logs[0].id
+
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "AES256"
+    }
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "alb_logs" {
+  count = var.enable_access_logs ? 1 : 0
+
+  bucket = aws_s3_bucket.alb_logs[0].id
+
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "alb_logs" {
+  count = var.enable_access_logs ? 1 : 0
+
+  bucket = aws_s3_bucket.alb_logs[0].id
+
+  rule {
+    id     = "expire-access-logs"
+    status = "Enabled"
+
+    filter {}
+
+    expiration {
+      days = var.access_log_retention_days
+    }
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+}
+
+data "aws_iam_policy_document" "alb_logs" {
+  count = var.enable_access_logs ? 1 : 0
+
+  statement {
+    sid       = "LoadBalancerLogDelivery"
+    effect    = "Allow"
+    actions   = ["s3:PutObject"]
+    resources = ["${aws_s3_bucket.alb_logs[0].arn}/AWSLogs/${data.aws_caller_identity.current.account_id}/*"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["logdelivery.elasticloadbalancing.amazonaws.com"]
+    }
+
+    # Any load balancer of this account and region, not this one's ARN: the load
+    # balancer is created after the policy, because enabling logs tests the write.
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = ["arn:aws:elasticloadbalancing:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:loadbalancer/*"]
+    }
+  }
+
+  statement {
+    sid       = "DenyUnencryptedTransport"
+    effect    = "Deny"
+    actions   = ["s3:*"]
+    resources = [aws_s3_bucket.alb_logs[0].arn, "${aws_s3_bucket.alb_logs[0].arn}/*"]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "alb_logs" {
+  count = var.enable_access_logs ? 1 : 0
+
+  bucket = aws_s3_bucket.alb_logs[0].id
+  policy = data.aws_iam_policy_document.alb_logs[0].json
+}
+
 resource "aws_lb" "this" {
   name               = var.name
   load_balancer_type = "application"
@@ -144,7 +250,22 @@ resource "aws_lb" "this" {
   enable_deletion_protection = var.deletion_protection
   idle_timeout               = 60
 
+  dynamic "access_logs" {
+    for_each = aws_s3_bucket.alb_logs
+
+    content {
+      bucket  = access_logs.value.id
+      enabled = true
+    }
+  }
+
   tags = var.tags
+
+  # Enabling logs fails unless the load balancer can already write to the bucket.
+  depends_on = [
+    aws_s3_bucket_policy.alb_logs,
+    aws_s3_bucket_server_side_encryption_configuration.alb_logs,
+  ]
 }
 
 resource "aws_lb_target_group" "this" {
@@ -541,6 +662,34 @@ resource "aws_ecs_service" "this" {
 # Alarms
 # ---------------------------------------------------------------------------
 
+locals {
+  cluster_name = reverse(split("/", var.cluster_id))[0]
+  alarm_dimensions = {
+    ClusterName = local.cluster_name
+    ServiceName = var.name
+  }
+  alarm_actions = var.enable_alarms ? [aws_sns_topic.alarms[0].arn] : []
+}
+
+# Alarms publish here; the topic's default policy already lets CloudWatch in the
+# same account publish. Left on the default (unencrypted) setting on purpose: a
+# topic encrypted with the AWS-managed SNS key cannot receive CloudWatch alarms.
+resource "aws_sns_topic" "alarms" {
+  count = var.enable_alarms ? 1 : 0
+
+  name = "${var.name}-alarms"
+
+  tags = var.tags
+}
+
+resource "aws_sns_topic_subscription" "email" {
+  count = var.enable_alarms && var.alarm_email != null ? 1 : 0
+
+  topic_arn = aws_sns_topic.alarms[0].arn
+  protocol  = "email"
+  endpoint  = var.alarm_email
+}
+
 resource "aws_cloudwatch_metric_alarm" "unhealthy_hosts" {
   count = var.enable_alarms ? 1 : 0
 
@@ -554,6 +703,8 @@ resource "aws_cloudwatch_metric_alarm" "unhealthy_hosts" {
   threshold           = 0
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
+  alarm_actions       = local.alarm_actions
+  ok_actions          = local.alarm_actions
 
   dimensions = {
     TargetGroup  = aws_lb_target_group.this.arn_suffix
@@ -574,6 +725,8 @@ resource "aws_cloudwatch_metric_alarm" "error_rate" {
   evaluation_periods  = 1
   threshold           = 5
   treat_missing_data  = "notBreaching"
+  alarm_actions       = local.alarm_actions
+  ok_actions          = local.alarm_actions
 
   metric_query {
     id          = "error_rate"
@@ -615,4 +768,107 @@ resource "aws_cloudwatch_metric_alarm" "error_rate" {
   }
 
   tags = var.tags
+}
+
+# Sustained, not spiky: 15 minutes above the line. If autoscaling is on this is
+# the signal that it has hit max_capacity (or cannot keep up), not a blip.
+resource "aws_cloudwatch_metric_alarm" "cpu_high" {
+  count = var.enable_alarms ? 1 : 0
+
+  alarm_name          = "${var.name}-cpu-high"
+  alarm_description   = "Average task CPU above 85% for 15 minutes."
+  namespace           = "AWS/ECS"
+  metric_name         = "CPUUtilization"
+  statistic           = "Average"
+  period              = 300
+  evaluation_periods  = 3
+  threshold           = 85
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = local.alarm_actions
+  ok_actions          = local.alarm_actions
+  dimensions          = local.alarm_dimensions
+
+  tags = var.tags
+}
+
+# Memory is a hard limit here (the task is killed past `task_memory`), so this
+# fires before the restarts do.
+resource "aws_cloudwatch_metric_alarm" "memory_high" {
+  count = var.enable_alarms ? 1 : 0
+
+  alarm_name          = "${var.name}-memory-high"
+  alarm_description   = "Average task memory above 85% of its limit for 15 minutes."
+  namespace           = "AWS/ECS"
+  metric_name         = "MemoryUtilization"
+  statistic           = "Average"
+  period              = 300
+  evaluation_periods  = 3
+  threshold           = 85
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = local.alarm_actions
+  ok_actions          = local.alarm_actions
+  dimensions          = local.alarm_dimensions
+
+  tags = var.tags
+}
+
+# ---------------------------------------------------------------------------
+# Autoscaling of the number of tasks. Hosts follow through the capacity provider.
+# ---------------------------------------------------------------------------
+
+resource "aws_appautoscaling_target" "service" {
+  count = var.autoscaling != null ? 1 : 0
+
+  service_namespace  = "ecs"
+  scalable_dimension = "ecs:service:DesiredCount"
+  resource_id        = "service/${local.cluster_name}/${aws_ecs_service.this.name}"
+  min_capacity       = var.autoscaling.min_capacity
+  max_capacity       = var.autoscaling.max_capacity
+
+  tags = var.tags
+}
+
+resource "aws_appautoscaling_policy" "cpu" {
+  count = var.autoscaling != null ? 1 : 0
+
+  name               = "${var.name}-cpu"
+  policy_type        = "TargetTrackingScaling"
+  service_namespace  = aws_appautoscaling_target.service[0].service_namespace
+  scalable_dimension = aws_appautoscaling_target.service[0].scalable_dimension
+  resource_id        = aws_appautoscaling_target.service[0].resource_id
+
+  target_tracking_scaling_policy_configuration {
+    target_value = var.autoscaling.cpu_target
+    # Out fast, in slowly: a late scale-out costs requests, a late scale-in costs
+    # a few minutes of a small task.
+    scale_out_cooldown = 60
+    scale_in_cooldown  = 300
+
+    predefined_metric_specification {
+      predefined_metric_type = "ECSServiceAverageCPUUtilization"
+    }
+  }
+}
+
+resource "aws_appautoscaling_policy" "requests" {
+  count = var.autoscaling != null && try(var.autoscaling.requests_per_target, null) != null ? 1 : 0
+
+  name               = "${var.name}-requests"
+  policy_type        = "TargetTrackingScaling"
+  service_namespace  = aws_appautoscaling_target.service[0].service_namespace
+  scalable_dimension = aws_appautoscaling_target.service[0].scalable_dimension
+  resource_id        = aws_appautoscaling_target.service[0].resource_id
+
+  target_tracking_scaling_policy_configuration {
+    target_value       = var.autoscaling.requests_per_target
+    scale_out_cooldown = 60
+    scale_in_cooldown  = 300
+
+    predefined_metric_specification {
+      predefined_metric_type = "ALBRequestCountPerTarget"
+      resource_label         = "${aws_lb.this.arn_suffix}/${aws_lb_target_group.this.arn_suffix}"
+    }
+  }
 }

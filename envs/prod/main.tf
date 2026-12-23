@@ -101,6 +101,9 @@ module "service" {
   deletion_protection = true
   log_retention_days  = 90
 
+  enable_access_logs        = var.enable_access_logs
+  access_log_retention_days = 90
+
   container_port    = var.container_port
   image_tag         = var.image_tag
   desired_count     = var.desired_count
@@ -114,4 +117,13 @@ module "service" {
     PORT     = tostring(var.container_port)
   })
   secrets = local.data_store_secrets
+
+  alarm_email = var.alarm_email
+
+  # Hold at least desired_count tasks and add up to the maximum under load. The
+  # cluster's ASG (max 4 hosts) has room for 2 tasks per t3.small, one per spare network interface.
+  autoscaling = {
+    min_capacity = var.desired_count
+    max_capacity = var.max_task_count
+  }
 }

@@ -80,6 +80,12 @@ variable "certificate_arn" {
   default     = null
 }
 
+variable "enable_access_logs" {
+  description = "Store the load balancer's access logs in S3 for 90 days."
+  type        = bool
+  default     = true
+}
+
 variable "enable_postgres" {
   description = "Create an RDS PostgreSQL instance in the private subnets, reachable only from the service's tasks. Credentials reach the container as DB_USER and DB_PASSWORD from Secrets Manager. Multi-AZ, deletion-protected, 14 days of backups."
   type        = bool
@@ -90,4 +96,21 @@ variable "enable_redis" {
   description = "Create an ElastiCache Redis replication group in the private subnets, reachable only from the service's tasks. The AUTH token reaches the container as REDIS_AUTH_TOKEN from Secrets Manager; connect over TLS (rediss://). Two nodes with automatic failover."
   type        = bool
   default     = false
+}
+
+variable "alarm_email" {
+  description = "Email address for alarm notifications. AWS emails a confirmation link first. null still creates the SNS topic (output alarm_topic_arn) for you to subscribe."
+  type        = string
+  default     = null
+}
+
+variable "max_task_count" {
+  description = "Most tasks autoscaling will run. The cluster's ASG max_size must have host room for them (2 tasks per t3.small: each needs a network interface of its own)."
+  type        = number
+  default     = 6
+
+  validation {
+    condition     = var.max_task_count >= var.desired_count
+    error_message = "max_task_count must be at least desired_count."
+  }
 }
