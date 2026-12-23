@@ -97,3 +97,20 @@ variable "enable_redis" {
   type        = bool
   default     = false
 }
+
+variable "alarm_email" {
+  description = "Email address for alarm notifications. AWS emails a confirmation link first. null still creates the SNS topic (output alarm_topic_arn) for you to subscribe."
+  type        = string
+  default     = null
+}
+
+variable "max_task_count" {
+  description = "Most tasks autoscaling will run. The cluster's ASG max_size must have host room for them (about 3 tasks of 512 MiB per t3.small)."
+  type        = number
+  default     = 6
+
+  validation {
+    condition     = var.max_task_count >= var.desired_count
+    error_message = "max_task_count must be at least desired_count."
+  }
+}

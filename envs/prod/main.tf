@@ -117,4 +117,13 @@ module "service" {
     PORT     = tostring(var.container_port)
   })
   secrets = local.data_store_secrets
+
+  alarm_email = var.alarm_email
+
+  # Hold at least desired_count tasks and add up to the maximum under load. The
+  # cluster's ASG (max 4 hosts) has room for roughly 3 tasks of this size per host.
+  autoscaling = {
+    min_capacity = var.desired_count
+    max_capacity = var.max_task_count
+  }
 }
