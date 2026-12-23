@@ -118,6 +118,28 @@ run "alarms_notify_a_topic" {
   }
 }
 
+run "access_logs_are_on_by_default" {
+  command = apply
+
+  assert {
+    condition     = output.access_logs_bucket != null
+    error_message = "prod must keep load balancer access logs"
+  }
+}
+
+run "access_logs_can_be_switched_off" {
+  command = apply
+
+  variables {
+    enable_access_logs = false
+  }
+
+  assert {
+    condition     = output.access_logs_bucket == null
+    error_message = "enable_access_logs = false must create no bucket"
+  }
+}
+
 run "https_is_not_optional" {
   command = plan
 

@@ -3,7 +3,7 @@
 Terraform that provisions a working AWS environment for a containerised web
 service: network, container hosts, load balancer, registry, logs and alarms.
 The platform is three modules wired together by one environment directory,
-the environment's state lives in S3 with DynamoDB locking, and CI validates
+the environment's state lives in S3 with S3 and DynamoDB locking, and CI validates
 every configuration and plans the dev environment on pull requests without
 holding a single long-lived AWS key.
 
@@ -79,6 +79,13 @@ writes to every group. The one in `modules/service` grants the same actions
 scoped to this repository ARN and this log group ARN. `ecr:GetAuthorizationToken`
 stays on `*` because it is account-level and cannot be scoped — that one is worth
 knowing rather than pretending away.
+
+**Read-only container, no Linux capabilities.** The root filesystem is read-only
+with a 64 MiB in-memory `/tmp`, and every capability is dropped, so code running
+in a compromised container cannot change the image's files or use root's kernel
+privileges. An image that writes elsewhere needs the path in the service module's
+`tmpfs_mounts`; one that starts as root and switches user needs `SETUID` and
+`SETGID` in `linux_capabilities`.
 
 **Task role separate from execution role, and empty.** The execution role belongs
 to the ECS agent — it pulls the image and creates log streams. The task role
@@ -193,10 +200,30 @@ configuration reads the existing provider instead.
 Steps 3 and 4 are only needed on the first deploy, when the repository is empty.
 If you change `image_tag` in `terraform.tfvars`, push that tag rather than
 `latest`: after the first deploy it is only a bootstrap value, and a release is
-a new task revision.
+a new task revision. ECR tags are immutable, so each tag, `latest` included, can
+be pushed once: to replace a bootstrap image, push a new tag and set `image_tag`
+to it.
 
 Do not set `desired_count = 0` to get around this: the service ignores changes to
 `desired_count`, so raising it later would not take effect.
+
+### State locking
+
+Both environments lock twice: with an S3 object next to the state
+(`use_lockfile = true` in `envs/*/backend.tf`) and with the DynamoDB table named
+in `backend.hcl`. Terraform has deprecated the DynamoDB lock; taking both for one
+release means an older checkout, which only knows the table, cannot run beside a
+newer one. After pulling this change, run
+`terraform init -reconfigure -backend-config=backend.hcl` once in each environment.
+
+The follow-up, once every checkout and CI run uses `use_lockfile`:
+
+1. Remove `dynamodb_table` from `backend.hcl` (and its example), from the plan job
+   in `.github/workflows/terraform.yml` and from `backend_block` in `bootstrap`;
+   run `terraform init -reconfigure` again.
+2. In `bootstrap`, remove the `aws_dynamodb_table.locks` resource (it has
+   `prevent_destroy`), the `lock_table` output and the `dynamodb:*` statement of the
+   CI role, then apply.
 
 ### Tearing it down
 
@@ -225,10 +252,13 @@ range (`10.30.0.0/16`) and the name suffix `-prod`, so both can live in one acco
 | VPC flow logs, Container Insights | off | **on** |
 | Log retention | 14 days | 90 days |
 | Task autoscaling | off | **on** (2 to 6) |
+| Load balancer access logs in S3 | off | **on**, kept 90 days (`enable_access_logs`) |
 
 Set it up the same way as dev, from `envs/prod` with its own `backend.hcl` and
 `terraform.tfvars` (see `terraform.tfvars.example`). To tear it down, first set
 `deletion_protection = false` in `envs/prod/main.tf` and apply, then destroy.
+S3 refuses to delete a bucket that still holds access logs: if a destroy, or an
+apply with `enable_access_logs = false`, stops there, empty it and run it again.
 There is still one NAT gateway, not one per AZ: an AZ outage cuts outbound
 traffic, not inbound service. The plan-on-PR job covers dev only.
 
@@ -393,10 +423,11 @@ Repository variables it reads: `AWS_ROLE_ARN`, `AWS_REGION`, `TF_STATE_BUCKET`,
 1. On a push to `main` that touches `app/` (or by hand, with a different
    `context`), it builds `app/Dockerfile` and saves the image. No Dockerfile, no
    job: it skips with a notice.
-2. **dev** pushes the image to ECR tagged with the commit SHA, registers a new
-   task definition revision with that image (everything else copied from the
-   current one, by `.github/scripts/render-task-definition.sh`), updates the
-   service and waits for it to settle. The service's circuit breaker rolls a
+2. **dev** pushes the image to ECR tagged with the commit SHA, run ID and attempt,
+   registers a new task definition revision with that image's digest
+   (`repo@sha256:…`, everything else copied from the current one, by
+   `.github/scripts/render-task-definition.sh`), updates the service and waits
+   for it to settle. The service's circuit breaker rolls a
    failing deployment back, and the job fails.
 3. **prod** does the same with the *same image bytes*, but only after a reviewer
    approves the `prod` environment.

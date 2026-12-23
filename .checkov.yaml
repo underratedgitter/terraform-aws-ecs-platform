@@ -17,6 +17,7 @@ skip-check:
   - CKV_AWS_157 # RDS Multi-AZ: `multi_az`, on in prod
   - CKV_AWS_293 # RDS deletion protection: `deletion_protection`, on in prod
   - CKV2_AWS_50 # Redis Multi-AZ failover: on when `num_cache_clusters` >= 2, which prod sets
+  - CKV_AWS_91 # ALB access logs: `enable_access_logs`, on in prod
   - CKV_AWS_65 # Container Insights: `container_insights`, on in prod, billed per metric
   - CKV_AWS_338 # 1-year log retention: `log_retention_days` is 14 dev / 90 prod, a cost choice
   - CKV_AWS_2 # ALB listener protocol HTTP: dev can be HTTP-only; with a certificate it only redirects to 443
@@ -25,7 +26,6 @@ skip-check:
 
   # --- Cost, per month, for a platform meant to fit a free tier ---
   - CKV2_AWS_28 # WAF in front of the ALB: ~$6/month plus rules
-  - CKV_AWS_91 # ALB access logs: needs an S3 bucket and policy of its own
   - CKV_AWS_118 # RDS enhanced monitoring
   - CKV_AWS_353 # RDS Performance Insights
   - CKV_AWS_129 # RDS log exports: creates log groups with no retention
@@ -42,11 +42,11 @@ skip-check:
 
   # --- Not applicable or not worth it here ---
   - CKV_AWS_26 # SNS encryption: CloudWatch alarms cannot publish to a topic using the AWS-managed key
-  - CKV_AWS_51 # Immutable ECR tags: the documented first push uses a movable `latest`; deploys use unique SHA tags
   - CKV_AWS_341 # IMDS hop limit 2: required for containers on a bridge network (IMDSv2 is still enforced)
   - CKV_AWS_161 # RDS IAM auth: the app uses the Secrets Manager credential
   - CKV2_AWS_57 # Secrets Manager rotation: no rotation lambda is shipped (see README)
   - CKV_AWS_144 # State bucket cross-region replication
   - CKV_AWS_18 # State bucket access logging (needs a second bucket)
+  - CKV_AWS_21 # Load balancer log bucket versioning: append-only logs that expire. The state bucket is versioned; keep it so
   - CKV2_AWS_62 # State bucket event notifications
   - CKV_AWS_394 # Pin AZ identity: az_count slices the first N available AZs of the region

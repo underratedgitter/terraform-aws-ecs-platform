@@ -6,7 +6,8 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 render="$here/render-task-definition.sh"
 fixture="$here/testdata/describe-task-definition.json"
-image="123456789012.dkr.ecr.ap-south-1.amazonaws.com/ecs-platform-dev:abc1234"
+repository="123456789012.dkr.ecr.ap-south-1.amazonaws.com/ecs-platform-dev"
+image="${repository}@sha256:$(printf 'a%.0s' {1..64})"
 fail=0
 
 check() { # description, jq filter that must print true
@@ -27,6 +28,16 @@ check "tags come across" '.tags == [{"key": "Environment", "value": "dev"}]'
 check "read-only fields are dropped" 'has("taskDefinitionArn") | not'
 check "read-only fields are dropped (revision, status, registeredAt)" '(has("revision") or has("status") or has("registeredAt") or has("requiresAttributes") or has("compatibilities")) | not'
 check "empty lists are dropped" '(has("volumes") or has("placementConstraints")) | not'
+
+# A tag can be moved or missing; only a full digest names one image.
+for bad in "${repository}:abc1234" "${repository}@sha256:abc1234" "${repository}@"; do
+  if "$render" "$fixture" "$bad" >/dev/null 2>&1; then
+    echo "FAIL: ${bad} must be rejected" >&2
+    fail=1
+  else
+    echo "ok:   ${bad} is rejected"
+  fi
+done
 
 # More than one container must fail loudly, not silently swap the wrong image.
 two="$(mktemp)"

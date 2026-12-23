@@ -80,6 +80,12 @@ variable "certificate_arn" {
   default     = null
 }
 
+variable "enable_access_logs" {
+  description = "Store the load balancer's access logs in S3 for 90 days."
+  type        = bool
+  default     = true
+}
+
 variable "enable_postgres" {
   description = "Create an RDS PostgreSQL instance in the private subnets, reachable only from the container hosts. Credentials reach the container as DB_USER and DB_PASSWORD from Secrets Manager. Multi-AZ, deletion-protected, 14 days of backups."
   type        = bool

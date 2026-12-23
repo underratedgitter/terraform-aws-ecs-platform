@@ -58,6 +58,23 @@ variable "deletion_protection" {
   default     = false
 }
 
+variable "enable_access_logs" {
+  description = "Store the load balancer's access logs in an S3 bucket this module creates."
+  type        = bool
+  default     = false
+}
+
+variable "access_log_retention_days" {
+  description = "Days to keep load balancer access logs before S3 expires them."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.access_log_retention_days >= 1 && floor(var.access_log_retention_days) == var.access_log_retention_days
+    error_message = "access_log_retention_days must be a whole number of at least 1."
+  }
+}
+
 variable "container_port" {
   description = "Port the application listens on inside the container."
   type        = number
@@ -65,7 +82,7 @@ variable "container_port" {
 }
 
 variable "image_tag" {
-  description = "Tag to deploy from the ECR repository this module creates."
+  description = "Tag to deploy from the ECR repository this module creates. Tags are immutable: each can be pushed once."
   type        = string
   default     = "latest"
 }
@@ -86,6 +103,33 @@ variable "task_memory" {
   description = "Hard memory limit in MiB. A t3.micro leaves roughly 700 MiB after the ECS agent."
   type        = number
   default     = 256
+}
+
+variable "tmpfs_mounts" {
+  description = "Writable in-memory paths, as { absolute_path = size_in_mib }. The rest of the container's filesystem is read-only. What is written there counts against task_memory."
+  type        = map(number)
+  default     = { "/tmp" = 64 }
+
+  validation {
+    condition     = alltrue([for path in keys(var.tmpfs_mounts) : can(regex("^/.", path))])
+    error_message = "Every tmpfs mount must be an absolute path below /."
+  }
+
+  validation {
+    condition     = alltrue([for size in values(var.tmpfs_mounts) : size >= 1 && floor(size) == size])
+    error_message = "Every tmpfs size must be a whole number of MiB, at least 1."
+  }
+}
+
+variable "linux_capabilities" {
+  description = "Linux capabilities to give back after dropping all of them, for example [\"SETUID\", \"SETGID\"] for an image that starts as root and switches user."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = !contains(var.linux_capabilities, "ALL")
+    error_message = "List the capabilities the container needs instead of ALL."
+  }
 }
 
 variable "health_check_path" {

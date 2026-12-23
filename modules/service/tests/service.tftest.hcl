@@ -182,6 +182,15 @@ run "domain_with_own_certificate_and_no_zone_creates_no_dns" {
   }
 }
 
+run "image_tags_cannot_be_overwritten" {
+  command = apply
+
+  assert {
+    condition     = aws_ecr_repository.this.image_tag_mutability == "IMMUTABLE"
+    error_message = "a pushed tag must keep naming the same image"
+  }
+}
+
 run "load_balancer_is_not_deletion_protected_by_default" {
   command = apply
 
@@ -202,6 +211,66 @@ run "deletion_protection_can_be_switched_on" {
     condition     = aws_lb.this.enable_deletion_protection == true
     error_message = "production sets deletion_protection and the load balancer must honour it"
   }
+}
+
+run "no_access_logs_by_default" {
+  command = apply
+
+  assert {
+    condition     = length(aws_s3_bucket.alb_logs) == 0 && length(aws_lb.this.access_logs) == 0 && output.access_logs_bucket == null
+    error_message = "access logs must be opt-in"
+  }
+}
+
+run "access_logs_go_to_a_private_expiring_bucket" {
+  command = apply
+
+  variables {
+    enable_access_logs        = true
+    access_log_retention_days = 45
+  }
+
+  assert {
+    condition     = one(aws_lb.this.access_logs).enabled && one(aws_lb.this.access_logs).bucket == output.access_logs_bucket
+    error_message = "the load balancer must log to the module's bucket"
+  }
+  assert {
+    condition     = one(aws_s3_bucket.alb_logs).bucket == "test-alb-logs-123456789012"
+    error_message = "the bucket name must carry the account ID"
+  }
+  assert {
+    condition = alltrue([
+      one(aws_s3_bucket_public_access_block.alb_logs).block_public_acls,
+      one(aws_s3_bucket_public_access_block.alb_logs).block_public_policy,
+      one(aws_s3_bucket_public_access_block.alb_logs).ignore_public_acls,
+      one(aws_s3_bucket_public_access_block.alb_logs).restrict_public_buckets,
+    ])
+    error_message = "client addresses are in these logs: the bucket must not be public"
+  }
+  assert {
+    condition     = one(one(one(aws_s3_bucket_lifecycle_configuration.alb_logs).rule).expiration).days == 45
+    error_message = "logs must expire after access_log_retention_days"
+  }
+  assert {
+    condition = (
+      one(one(data.aws_iam_policy_document.alb_logs).statement[0].principals).identifiers == toset(["logdelivery.elasticloadbalancing.amazonaws.com"]) &&
+      one(data.aws_iam_policy_document.alb_logs).statement[0].actions == toset(["s3:PutObject"]) &&
+      endswith(one(one(data.aws_iam_policy_document.alb_logs).statement[0].resources), "/AWSLogs/123456789012/*") &&
+      one(one(data.aws_iam_policy_document.alb_logs).statement[0].condition).values == tolist(["arn:aws:elasticloadbalancing:ap-south-1:123456789012:loadbalancer/*"])
+    )
+    error_message = "only this account's load balancers may write, and only under their own prefix"
+  }
+}
+
+run "access_log_retention_must_be_a_whole_day" {
+  command = plan
+
+  variables {
+    enable_access_logs        = true
+    access_log_retention_days = 0
+  }
+
+  expect_failures = [var.access_log_retention_days]
 }
 
 run "no_secrets_by_default" {
@@ -250,6 +319,82 @@ run "secrets_are_injected_and_the_execution_role_can_read_only_those" {
     condition     = length(data.aws_iam_policy_document.execution.statement) == 5
     error_message = "secrets add one Secrets Manager and one SSM statement"
   }
+}
+
+run "container_is_locked_down_by_default" {
+  command = apply
+
+  assert {
+    condition     = jsondecode(aws_ecs_task_definition.this.container_definitions)[0].readonlyRootFilesystem == true
+    error_message = "the root filesystem must be read-only"
+  }
+  assert {
+    condition = (
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].linuxParameters.capabilities.drop == ["ALL"] &&
+      length(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].linuxParameters.capabilities.add) == 0
+    )
+    error_message = "every Linux capability must be dropped and none added back"
+  }
+  assert {
+    condition = (
+      [for t in jsondecode(aws_ecs_task_definition.this.container_definitions)[0].linuxParameters.tmpfs : t.containerPath] == ["/tmp"] &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].linuxParameters.tmpfs[0].size == 64
+    )
+    error_message = "/tmp must stay writable, in memory, with a size limit"
+  }
+}
+
+run "writable_paths_and_capabilities_can_be_set" {
+  command = apply
+
+  variables {
+    tmpfs_mounts       = { "/tmp" = 16, "/var/cache/nginx" = 32 }
+    linux_capabilities = ["NET_BIND_SERVICE"]
+  }
+
+  assert {
+    condition = {
+      for t in jsondecode(aws_ecs_task_definition.this.container_definitions)[0].linuxParameters.tmpfs : t.containerPath => t.size
+    } == { "/tmp" = 16, "/var/cache/nginx" = 32 }
+    error_message = "every tmpfs mount must reach the container definition"
+  }
+  assert {
+    condition = (
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].linuxParameters.capabilities.add == ["NET_BIND_SERVICE"] &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].linuxParameters.capabilities.drop == ["ALL"]
+    )
+    error_message = "a capability is added back on top of dropping all"
+  }
+}
+
+run "tmpfs_paths_must_be_absolute" {
+  command = plan
+
+  variables {
+    tmpfs_mounts = { "tmp" = 64 }
+  }
+
+  expect_failures = [var.tmpfs_mounts]
+}
+
+run "tmpfs_sizes_must_be_whole_mebibytes" {
+  command = plan
+
+  variables {
+    tmpfs_mounts = { "/tmp" = 0 }
+  }
+
+  expect_failures = [var.tmpfs_mounts]
+}
+
+run "all_capabilities_cannot_be_added_back" {
+  command = plan
+
+  variables {
+    linux_capabilities = ["ALL"]
+  }
+
+  expect_failures = [var.linux_capabilities]
 }
 
 run "secret_must_be_an_arn" {

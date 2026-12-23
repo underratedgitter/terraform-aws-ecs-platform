@@ -20,9 +20,9 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: hashicorp/setup-terraform@v4
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_version: 1.17.1
           terraform_wrapper: false
@@ -58,9 +58,9 @@ jobs:
             fi
           done
 
-      - uses: terraform-linters/setup-tflint@v6
+      - uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
         with:
-          tflint_version: v0.53.0
+          tflint_version: v0.66.0
 
       - name: Lint
         # tflint --init downloads plugins from the GitHub API; unauthenticated
@@ -81,7 +81,7 @@ jobs:
       security-events: write
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The Trivy image is pinned by digest. trivy-action v0.36.0's installer can no
       # longer fetch any Trivy release, so the binary is run from its image instead.
@@ -93,7 +93,7 @@ jobs:
             --severity HIGH,CRITICAL --exit-code 0 /src
 
       - name: Upload results
-        uses: github/codeql-action/upload-sarif@v4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: always()
         with:
           sarif_file: trivy.sarif
@@ -106,7 +106,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Checkov
         run: pipx run --spec checkov==3.4.15 checkov --config-file .checkov.yaml
@@ -123,7 +123,7 @@ jobs:
       pull-requests: write
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Skips cleanly on a fork or before bootstrap has been run, rather than
       # failing a pull request for a credential it was never going to have.
@@ -131,14 +131,14 @@ jobs:
         id: guard
         run: echo "ready=${{ vars.AWS_ROLE_ARN != '' && vars.TF_STATE_BUCKET != '' }}" >> "$GITHUB_OUTPUT"
 
-      - uses: aws-actions/configure-aws-credentials@v6
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         if: steps.guard.outputs.ready == 'true'
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
           role-session-name: gha-plan-${{ github.run_id }}
 
-      - uses: hashicorp/setup-terraform@v4
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         if: steps.guard.outputs.ready == 'true'
         with:
           terraform_version: 1.17.1
@@ -166,7 +166,7 @@ jobs:
 
       - name: Comment the plan on the pull request
         if: steps.guard.outputs.ready == 'true'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           # Handed over as data rather than spliced into the script: plan text
           # can contain backticks and ${...}, which would break the template
