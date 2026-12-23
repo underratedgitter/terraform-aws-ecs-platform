@@ -233,10 +233,13 @@ range (`10.30.0.0/16`) and the name suffix `-prod`, so both can live in one acco
 | Load balancer deletion protection | off | **on** |
 | VPC flow logs, Container Insights | off | **on** |
 | Log retention | 14 days | 90 days |
+| Load balancer access logs in S3 | off | **on**, kept 90 days (`enable_access_logs`) |
 
 Set it up the same way as dev, from `envs/prod` with its own `backend.hcl` and
 `terraform.tfvars` (see `terraform.tfvars.example`). To tear it down, first set
 `deletion_protection = false` in `envs/prod/main.tf` and apply, then destroy.
+S3 refuses to delete a bucket that still holds access logs: if a destroy, or an
+apply with `enable_access_logs = false`, stops there, empty it and run it again.
 There is still one NAT gateway, not one per AZ: an AZ outage cuts outbound
 traffic, not inbound service. The plan-on-PR job covers dev only.
 
